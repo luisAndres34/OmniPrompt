@@ -7,6 +7,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.UserHandle
 import android.os.UserManager
+import android.util.Log
+import com.mrndstvndv.search.BuildConfig
 import com.mrndstvndv.search.SearchApplication
 import com.mrndstvndv.search.provider.apps.models.AppInfo
 import com.mrndstvndv.search.provider.settings.AppSearchSettings
@@ -201,7 +203,12 @@ class AppListRepository private constructor(
     }
 
     suspend fun initialize() {
+        val startNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
         reloadAllApps(onlyIfUninitialized = true)
+        if (BuildConfig.DEBUG) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+            Log.d("SearchPerf", "AppListRepository.initialize() took=${"%.2f".format(elapsedMs)}ms apps=${_catalog.value.apps.size}")
+        }
     }
 
     /** Loads icon for the given package using current theme settings. */

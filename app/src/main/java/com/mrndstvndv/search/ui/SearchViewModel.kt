@@ -1,10 +1,12 @@
 package com.mrndstvndv.search.ui
 
+import android.util.Log
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.mrndstvndv.search.BuildConfig
 import com.mrndstvndv.search.alias.AliasCreationCandidate
 import com.mrndstvndv.search.alias.AliasEntry
 import com.mrndstvndv.search.alias.AliasRepository
@@ -70,20 +72,13 @@ class SearchViewModel(
     private var pendingQueryJob: Job? = null
     private var pendingActivationEchoToken: String? = null
     private var suppressedTriggerMatch: SuppressedTriggerMatch? = null
+    @Volatile
+    private var lastSearchInputTimeNs: Long = 0L
 
     private data class SuppressedTriggerMatch(
         val triggerId: String,
         val matchedToken: String,
     )
-
-    private data class ResultSortMetadata(
-        val result: ProviderResult,
-        val providerRank: Int,
-        val frequencyScore: Float,
-    ) {
-        val hasFrequency: Boolean
-            get() = frequencyScore > 0f
-    }
 
     init {
         val providerList = container.providers
@@ -190,6 +185,7 @@ class SearchViewModel(
                                 matchedAlias = null,
                             )
                         }
+                        logSearchTiming("trigger", currentQueryText, mergedResults.size)
                     } catch (e: Exception) {
                         _uiState.update {
                             it.copy(
@@ -226,10 +222,14 @@ class SearchViewModel(
                         matchedAlias = match?.let { Pair(it.entry, normalizedText) },
                     )
                 }
+                logSearchTiming("query", normalizedText, sortedResults.size)
             }
     }
 
     fun onSearchChange(newValue: TextFieldValue) {
+        if (BuildConfig.DEBUG) {
+            lastSearchInputTimeNs = System.nanoTime()
+        }
         val activeTrigger = _uiState.value.triggerState
         if (activeTrigger != null) {
             val activationEchoToken = pendingActivationEchoToken
@@ -447,9 +447,19 @@ class SearchViewModel(
             else -> "$matchedToken $payload"
         }
 
-    private fun deduplicateResults(results: List<ProviderResult>): List<ProviderResult> {
-        val seenIds = mutableSetOf<String>()
-        return results.filter { seenIds.add(it.id) }
+    private fun deduplicateResults(results: List<ProviderResult>): List<ProviderResult> =
+        deduplicateSearchResults(results)
+
+    private fun logSearchTiming(
+        lane: String,
+        query: String,
+        resultCount: Int,
+    ) {
+        if (!BuildConfig.DEBUG) return
+        val inputNs = lastSearchInputTimeNs
+        if (inputNs <= 0L) return
+        val elapsedMs = (System.nanoTime() - inputNs) / 1_000_000.0
+        Log.d("SearchPerf", "onSearchChange->$lane len=${query.length} results=$resultCount took=${"%.2f".format(elapsedMs)}ms")
     }
 
     private suspend fun queryProviders(
@@ -482,36 +492,15 @@ class SearchViewModel(
     ): List<ProviderResult> {
         val providerOrder = rankingRepository.providerOrder.value
         val rankMap = providerOrder.withIndex().associate { it.value to it.index }
-        val sortMetadata =
-            results.map { result ->
-                val providerRank = rankMap[result.providerId] ?: providerOrder.size
-                val frequencyQuery = result.frequencyQuery ?: normalizedText
-                val frequencyScore =
-                    if (useFrequencyRanking) {
-                        rankingRepository.getResultFrequency(result.frequencyKey, frequencyQuery)
-                    } else {
-                        0f
-                    }
-                ResultSortMetadata(
-                    result = result,
-                    providerRank = providerRank,
-                    frequencyScore = frequencyScore,
-                )
-            }
-
-        if (!useFrequencyRanking) {
-            return sortMetadata
-                .sortedBy { it.providerRank }
-                .map { it.result }
-        }
-
-        return sortMetadata
-            .sortedWith(
-                compareBy<ResultSortMetadata>(
-                    { if (it.hasFrequency) 0 else 1 },
-                    { if (it.hasFrequency) -it.frequencyScore else it.providerRank.toFloat() },
-                ),
-            ).map { it.result }
+        return sortSearchResults(
+            results = results,
+            providerRankMap = rankMap,
+            fallbackRank = providerOrder.size,
+            useFrequencyRanking = useFrequencyRanking,
+            frequencyLookup = { resultId, frequencyQuery ->
+                rankingRepository.getResultFrequency(resultId, frequencyQuery ?: normalizedText)
+            },
+        )
     }
 }
 

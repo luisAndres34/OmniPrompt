@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.os.UserManager
+import android.util.Log
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Android
+import com.mrndstvndv.search.BuildConfig
 import com.mrndstvndv.search.R
+import com.mrndstvndv.search.alias.AliasEntry
 import com.mrndstvndv.search.alias.AliasRepository
 import com.mrndstvndv.search.alias.AppLaunchAliasTarget
 import com.mrndstvndv.search.provider.Provider
@@ -52,12 +55,18 @@ class AppListProvider(
             )
 
     private val packageManager = context.packageManager
+    private val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
+    private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
     private val queryCacheLock = Any()
     private var queryCache: AppQueryCacheState? = null
+    private val aliasCacheLock = Any()
+    private var cachedAliasEntries: List<AliasEntry>? = null
+    private var cachedAliasNames: AppAliasNames = emptyMap()
 
     override fun canHandle(query: Query): Boolean = true
 
     override suspend fun query(query: Query): List<ProviderResult> {
+        val queryStartNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
         val normalized = query.trimmedText
         val catalog = appListRepository.catalog.value
         val allApps = catalog.apps
@@ -139,14 +148,9 @@ class AppListProvider(
                 action = {
                     recentAppsRepository.recordLaunch(entry.packageName, entry.userSerialNumber)
                     withContext(Dispatchers.Main) {
-                        val userManager =
-                            context.getSystemService(Context.USER_SERVICE) as UserManager
                         val userHandle =
                             userManager.getUserForSerialNumber(entry.userSerialNumber)
                                 ?: android.os.Process.myUserHandle()
-                        val launcherApps =
-                            context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as
-                                LauncherApps
                         val activities = launcherApps.getActivityList(entry.packageName, userHandle)
                         val activityInfo = activities.firstOrNull()
                         if (activityInfo != null) {
@@ -206,7 +210,25 @@ class AppListProvider(
                         },
                 )
         }
+        if (BuildConfig.DEBUG) {
+            val elapsedUs = (System.nanoTime() - queryStartNs) / 1_000L
+            Log.d("SearchPerf", "AppListProvider.query len=${normalized.length} apps=${allApps.size} results=${results.size} took=${elapsedUs}us")
+        }
         return results
+    }
+
+    private fun getCachedAliasNames(): AppAliasNames {
+        val currentAliases = aliasRepository.aliases.value
+        synchronized(aliasCacheLock) {
+            val cachedEntries = cachedAliasEntries
+            if (cachedEntries === currentAliases || cachedEntries == currentAliases) {
+                return cachedAliasNames
+            }
+            return buildAppAliasNames(currentAliases).also {
+                cachedAliasEntries = currentAliases
+                cachedAliasNames = it
+            }
+        }
     }
 
     private suspend fun scoreWithIncrementalNarrowing(
@@ -214,7 +236,7 @@ class AppListProvider(
         includePackageName: Boolean,
         catalog: AppCatalog,
     ): List<ScoredApp> {
-        val aliasNames = buildAppAliasNames(aliasRepository.aliases.value)
+        val aliasNames = getCachedAliasNames()
         val previousCache = synchronized(queryCacheLock) { queryCache }
         val candidateApps =
             selectAppSearchCandidates(
@@ -226,7 +248,16 @@ class AppListProvider(
             )
 
         // Subsequence matching is prefix-monotonic: extending a query cannot revive a prior miss.
-        val matches = scoreApps(candidateApps, queryLower, includePackageName, aliasNames)
+        val coroutineContext = currentCoroutineContext()
+        val scoreResult =
+            scoreTopApps(
+                apps = candidateApps,
+                queryLower = queryLower,
+                includePackageName = includePackageName,
+                aliasNames = aliasNames,
+                limit = MAX_RESULTS,
+                onEachCandidate = { coroutineContext.ensureActive() },
+            )
 
         synchronized(queryCacheLock) {
             queryCache =
@@ -234,12 +265,12 @@ class AppListProvider(
                     generation = catalog.generation,
                     includePackageName = includePackageName,
                     queryLower = queryLower,
-                    matches = matches,
+                    matchedApps = scoreResult.allMatchedApps,
                     aliasNames = aliasNames,
                 )
         }
 
-        if (matches.isNotEmpty()) return matches
+        if (scoreResult.topScored.isNotEmpty()) return scoreResult.topScored
 
         // Nothing at all from the fast, strict-subsequence path — try a
         // typo-tolerant fallback over the full catalog before giving up.
@@ -266,26 +297,6 @@ class AppListProvider(
 
     /** Must match the id format used for the real ProviderResult built for this app, below. */
     private fun appFrequencyId(app: AppInfo): String = "$id:${app.packageName}:${app.userSerialNumber}"
-
-    private suspend fun scoreApps(
-        apps: List<AppInfo>,
-        queryLower: String,
-        includePackageName: Boolean,
-        aliasNames: AppAliasNames,
-    ): List<ScoredApp> {
-        val coroutineContext = currentCoroutineContext()
-        return apps
-            .mapNotNull { app ->
-                coroutineContext.ensureActive()
-                scoreApp(
-                    app,
-                    queryLower,
-                    includePackageName,
-                    aliasNames[app.packageName to app.userSerialNumber].orEmpty(),
-                )
-            }
-            .sortedForAppSearch()
-    }
 
     private fun clearQueryCache() {
         synchronized(queryCacheLock) { queryCache = null }

@@ -26,15 +26,43 @@ object LevenshteinMatcher {
         maxDistance: Int,
     ): Int? {
         if (kotlin.math.abs(a.length - b.length) > maxDistance) return null
+        val rowLen = b.length + 1
+        return distanceWithinThreshold(
+            a = a,
+            b = b,
+            maxDistance = maxDistance,
+            prevRowBuf = IntArray(rowLen),
+            currRowBuf = IntArray(rowLen),
+        )
+    }
 
-        var previousRow = IntArray(b.length + 1) { it }
-        var currentRow = IntArray(b.length + 1)
+    /**
+     * Zero-allocation overload reusing caller-provided [prevRowBuf] and [currRowBuf]
+     * (each must have size >= `b.length + 1`).
+     */
+    internal fun distanceWithinThreshold(
+        a: String,
+        b: String,
+        maxDistance: Int,
+        prevRowBuf: IntArray,
+        currRowBuf: IntArray,
+    ): Int? {
+        if (kotlin.math.abs(a.length - b.length) > maxDistance) return null
+
+        val bLen = b.length
+        for (j in 0..bLen) {
+            prevRowBuf[j] = j
+        }
+
+        var previousRow = prevRowBuf
+        var currentRow = currRowBuf
 
         for (i in 1..a.length) {
             currentRow[0] = i
             var rowMin = currentRow[0]
-            for (j in 1..b.length) {
-                val substitutionCost = if (a[i - 1] == b[j - 1]) 0 else 1
+            val aChar = a[i - 1]
+            for (j in 1..bLen) {
+                val substitutionCost = if (aChar == b[j - 1]) 0 else 1
                 currentRow[j] =
                     minOf(
                         previousRow[j] + 1, // deletion
@@ -51,7 +79,7 @@ object LevenshteinMatcher {
             currentRow = temp
         }
 
-        val result = previousRow[b.length]
+        val result = previousRow[bLen]
         return if (result <= maxDistance) result else null
     }
 }
