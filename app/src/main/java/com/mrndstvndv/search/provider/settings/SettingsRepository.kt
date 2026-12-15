@@ -141,45 +141,43 @@ class SettingsRepository(
     private val _themePreferences = MutableStateFlow(ThemePreferences.Default)
     val themePreferences: StateFlow<ThemePreferences> = _themePreferences
 
-    private val _firstResultHighlightEnabled = MutableStateFlow(loadFirstResultHighlightEnabled())
+    private val _firstResultHighlightEnabled = MutableStateFlow(true)
     val firstResultHighlightEnabled: StateFlow<Boolean> = _firstResultHighlightEnabled
 
-    private val _firstResultHighlightMode = MutableStateFlow(loadFirstResultHighlightMode())
+    private val _firstResultHighlightMode = MutableStateFlow(FirstResultHighlightMode.BALANCED)
     val firstResultHighlightMode: StateFlow<FirstResultHighlightMode> = _firstResultHighlightMode
 
-    private val _firstResultBorderThickness = MutableStateFlow(loadFirstResultBorderThickness())
+    private val _firstResultBorderThickness = MutableStateFlow(DEFAULT_TRANSLUCENT_FIRST_RESULT_BORDER_THICKNESS)
     val firstResultBorderThickness: StateFlow<Float> = _firstResultBorderThickness
 
-    private val _firstResultChangeAnimationEnabled =
-        MutableStateFlow(loadFirstResultChangeAnimationEnabled())
+    private val _firstResultChangeAnimationEnabled = MutableStateFlow(true)
     val firstResultChangeAnimationEnabled: StateFlow<Boolean> = _firstResultChangeAnimationEnabled
 
-    private val _firstResultColorAnimationEnabled =
-        MutableStateFlow(loadFirstResultColorAnimationEnabled())
+    private val _firstResultColorAnimationEnabled = MutableStateFlow(false)
     val firstResultColorAnimationEnabled: StateFlow<Boolean> = _firstResultColorAnimationEnabled
 
-    private val _alwaysShowEnterBadge = MutableStateFlow(loadAlwaysShowEnterBadge())
+    private val _alwaysShowEnterBadge = MutableStateFlow(false)
     val alwaysShowEnterBadge: StateFlow<Boolean> = _alwaysShowEnterBadge
 
-    private val _hasUsedEnter = MutableStateFlow(loadHasUsedEnter())
+    private val _hasUsedEnter = MutableStateFlow(false)
     val hasUsedEnter: StateFlow<Boolean> = _hasUsedEnter
 
-    private val _updateCheckInterval = MutableStateFlow(loadUpdateCheckInterval())
+    private val _updateCheckInterval = MutableStateFlow(DEFAULT_UPDATE_CHECK_INTERVAL)
     val updateCheckInterval: StateFlow<String> = _updateCheckInterval
 
-    private val _customUpdateIntervalDays = MutableStateFlow(loadCustomUpdateIntervalDays())
+    private val _customUpdateIntervalDays = MutableStateFlow(DEFAULT_CUSTOM_UPDATE_INTERVAL_DAYS)
     val customUpdateIntervalDays: StateFlow<Int> = _customUpdateIntervalDays
 
-    private val _lastUpdateCheckTime = MutableStateFlow(loadLastUpdateCheckTime())
+    private val _lastUpdateCheckTime = MutableStateFlow(0L)
     val lastUpdateCheckTime: StateFlow<Long> = _lastUpdateCheckTime
 
-    private val _dismissedVersion = MutableStateFlow(loadDismissedVersion())
+    private val _dismissedVersion = MutableStateFlow("")
     val dismissedVersion: StateFlow<String> = _dismissedVersion
 
     private val _latestUpdate = MutableStateFlow<GitHubUpdateChecker.UpdateResult?>(null)
     val latestUpdate: StateFlow<GitHubUpdateChecker.UpdateResult?> = _latestUpdate
 
-    private val _checkPrereleaseBuilds = MutableStateFlow(loadCheckPrereleaseBuilds())
+    private val _checkPrereleaseBuilds = MutableStateFlow(DEFAULT_CHECK_PRERELEASE_BUILDS)
     val checkPrereleaseBuilds: StateFlow<Boolean> = _checkPrereleaseBuilds
 
     private val _revealAnimationEnabled = MutableStateFlow(DEFAULT_REVEAL_ANIMATION_ENABLED)
@@ -194,67 +192,44 @@ class SettingsRepository(
     init {
         if (scope != null) {
             scope.launch(Dispatchers.IO) {
-                _translucentResultsEnabled.value = loadTranslucentResultsEnabled()
-                _backgroundOpacity.value = loadBackgroundOpacity()
-                _searchBarTransparency.value = loadSearchBarTransparency()
-                _searchBarBorderThickness.value = loadSearchBarBorderThickness()
-                _appListIconBackgroundTransparency.value = loadAppListIconBackgroundTransparency()
-                _backgroundBlurStrength.value = loadBackgroundBlurStrength()
-                _activityIndicatorDelayMs.value = loadActivityIndicatorDelayMs()
-                _backgroundAnimationDelayMs.value = loadBackgroundAnimationDelayMs()
-                _motionPreferences.value = loadMotionPreferences()
-                _enabledProviders.value = loadEnabledProviders()
-                _settingsIconPosition.value = loadSettingsIconPosition()
-                _searchBarPosition.value = loadSearchBarPosition()
-                _themePreferences.value = loadThemePreferences()
-                _firstResultHighlightEnabled.value = loadFirstResultHighlightEnabled()
-                _firstResultHighlightMode.value = loadFirstResultHighlightMode()
-                _firstResultBorderThickness.value = loadFirstResultBorderThickness()
-                _firstResultChangeAnimationEnabled.value = loadFirstResultChangeAnimationEnabled()
-                _firstResultColorAnimationEnabled.value = loadFirstResultColorAnimationEnabled()
-                _alwaysShowEnterBadge.value = loadAlwaysShowEnterBadge()
-                _hasUsedEnter.value = loadHasUsedEnter()
-                _updateCheckInterval.value = loadUpdateCheckInterval()
-                _customUpdateIntervalDays.value = loadCustomUpdateIntervalDays()
-                _lastUpdateCheckTime.value = loadLastUpdateCheckTime()
-                _dismissedVersion.value = loadDismissedVersion()
-                _latestUpdate.value = loadLatestUpdate()
-                _checkPrereleaseBuilds.value = loadCheckPrereleaseBuilds()
-                _revealAnimationEnabled.value = loadRevealAnimationEnabled()
-                _decemberSnowEnabled.value = loadDecemberSnowEnabled()
-                _dismissedSnowBannerYear.value = loadDismissedSnowBannerYear()
+                loadAllPreferences()
             }
         } else {
-            _translucentResultsEnabled.value = loadTranslucentResultsEnabled()
-            _backgroundOpacity.value = loadBackgroundOpacity()
-            _searchBarTransparency.value = loadSearchBarTransparency()
-            _searchBarBorderThickness.value = loadSearchBarBorderThickness()
-            _appListIconBackgroundTransparency.value = loadAppListIconBackgroundTransparency()
-            _backgroundBlurStrength.value = loadBackgroundBlurStrength()
-            _activityIndicatorDelayMs.value = loadActivityIndicatorDelayMs()
-            _backgroundAnimationDelayMs.value = loadBackgroundAnimationDelayMs()
-            _motionPreferences.value = loadMotionPreferences()
-            _enabledProviders.value = loadEnabledProviders()
-            _settingsIconPosition.value = loadSettingsIconPosition()
-            _searchBarPosition.value = loadSearchBarPosition()
-            _themePreferences.value = loadThemePreferences()
-            _firstResultHighlightEnabled.value = loadFirstResultHighlightEnabled()
-            _firstResultHighlightMode.value = loadFirstResultHighlightMode()
-            _firstResultBorderThickness.value = loadFirstResultBorderThickness()
-            _firstResultChangeAnimationEnabled.value = loadFirstResultChangeAnimationEnabled()
-            _firstResultColorAnimationEnabled.value = loadFirstResultColorAnimationEnabled()
-            _alwaysShowEnterBadge.value = loadAlwaysShowEnterBadge()
-            _hasUsedEnter.value = loadHasUsedEnter()
-            _updateCheckInterval.value = loadUpdateCheckInterval()
-            _customUpdateIntervalDays.value = loadCustomUpdateIntervalDays()
-            _lastUpdateCheckTime.value = loadLastUpdateCheckTime()
-            _dismissedVersion.value = loadDismissedVersion()
-            _latestUpdate.value = loadLatestUpdate()
-            _checkPrereleaseBuilds.value = loadCheckPrereleaseBuilds()
-            _revealAnimationEnabled.value = loadRevealAnimationEnabled()
-            _decemberSnowEnabled.value = loadDecemberSnowEnabled()
-            _dismissedSnowBannerYear.value = loadDismissedSnowBannerYear()
+            loadAllPreferences()
         }
+    }
+
+    private fun loadAllPreferences() {
+        val translucentResults = loadTranslucentResultsEnabled()
+        _translucentResultsEnabled.value = translucentResults
+        _backgroundOpacity.value = loadBackgroundOpacity()
+        _searchBarTransparency.value = loadSearchBarTransparency()
+        _searchBarBorderThickness.value = loadSearchBarBorderThickness()
+        _appListIconBackgroundTransparency.value = loadAppListIconBackgroundTransparency()
+        _backgroundBlurStrength.value = loadBackgroundBlurStrength()
+        _activityIndicatorDelayMs.value = loadActivityIndicatorDelayMs()
+        _backgroundAnimationDelayMs.value = loadBackgroundAnimationDelayMs()
+        _motionPreferences.value = loadMotionPreferences()
+        _enabledProviders.value = loadEnabledProviders()
+        _settingsIconPosition.value = loadSettingsIconPosition()
+        _searchBarPosition.value = loadSearchBarPosition()
+        _themePreferences.value = loadThemePreferences()
+        _firstResultHighlightEnabled.value = loadFirstResultHighlightEnabled()
+        _firstResultHighlightMode.value = loadFirstResultHighlightMode()
+        _firstResultBorderThickness.value = loadFirstResultBorderThickness(translucentResults)
+        _firstResultChangeAnimationEnabled.value = loadFirstResultChangeAnimationEnabled()
+        _firstResultColorAnimationEnabled.value = loadFirstResultColorAnimationEnabled()
+        _alwaysShowEnterBadge.value = loadAlwaysShowEnterBadge()
+        _hasUsedEnter.value = loadHasUsedEnter()
+        _updateCheckInterval.value = loadUpdateCheckInterval()
+        _customUpdateIntervalDays.value = loadCustomUpdateIntervalDays()
+        _lastUpdateCheckTime.value = loadLastUpdateCheckTime()
+        _dismissedVersion.value = loadDismissedVersion()
+        _latestUpdate.value = loadLatestUpdate()
+        _checkPrereleaseBuilds.value = loadCheckPrereleaseBuilds()
+        _revealAnimationEnabled.value = loadRevealAnimationEnabled()
+        _decemberSnowEnabled.value = loadDecemberSnowEnabled()
+        _dismissedSnowBannerYear.value = loadDismissedSnowBannerYear()
     }
 
     fun setTranslucentResultsEnabled(enabled: Boolean) {
@@ -534,9 +509,9 @@ class SettingsRepository(
         return FirstResultHighlightMode.fromStorageValue(modeName)
     }
 
-    private fun loadFirstResultBorderThickness(): Float {
+    private fun loadFirstResultBorderThickness(translucentResults: Boolean): Float {
         val defaultThickness =
-            if (loadTranslucentResultsEnabled()) {
+            if (translucentResults) {
                 DEFAULT_TRANSLUCENT_FIRST_RESULT_BORDER_THICKNESS
             } else {
                 DEFAULT_FIRST_RESULT_BORDER_THICKNESS

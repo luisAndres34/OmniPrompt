@@ -9,21 +9,16 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
-import android.os.UserManager
 import android.os.Bundle
+import android.os.UserManager
 import android.provider.Settings
 import android.util.Patterns
 import android.view.MotionEvent
-import com.mrndstvndv.search.ui.debug.TraceRecomposition
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.viewModels
-import com.mrndstvndv.search.ui.SearchViewModel
-import com.mrndstvndv.search.ui.SearchViewModelFactory
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.ui.layout.layout
-import androidx.compose.runtime.snapshotFlow
+import androidx.activity.viewModels
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -37,10 +32,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,16 +68,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -91,46 +95,18 @@ import androidx.compose.ui.zIndex
 import androidx.core.net.toUri
 import com.mrndstvndv.search.alias.AliasCreationCandidate
 import com.mrndstvndv.search.alias.AliasEntry
-import com.mrndstvndv.search.alias.AliasRepository
 import com.mrndstvndv.search.alias.AppLaunchAliasTarget
 import com.mrndstvndv.search.alias.WebSearchAliasTarget
-import com.mrndstvndv.search.provider.Provider
-import com.mrndstvndv.search.provider.ProviderRankingRepository
-import com.mrndstvndv.search.provider.apps.AppListProvider
-import com.mrndstvndv.search.provider.apps.AppListRepository
-import com.mrndstvndv.search.provider.apps.PinnedAppsRepository
-import com.mrndstvndv.search.provider.apps.RecentAppsRepository
-import com.mrndstvndv.search.provider.apps.createAppSearchSettingsRepository
-import com.mrndstvndv.search.provider.calculator.CalculatorProvider
 import com.mrndstvndv.search.provider.contacts.ContactsProvider
-import com.mrndstvndv.search.provider.contacts.ContactsRepository
 import com.mrndstvndv.search.provider.contacts.PhoneNumber
-import com.mrndstvndv.search.provider.contacts.createContactsSettingsRepository
-import com.mrndstvndv.search.provider.files.FileSearchProvider
-import com.mrndstvndv.search.provider.files.FileSearchRepository
-import com.mrndstvndv.search.provider.files.FileThumbnailRepository
-import com.mrndstvndv.search.provider.files.createFileSearchSettingsRepository
-import com.mrndstvndv.search.provider.intent.IntentProvider
-import com.mrndstvndv.search.provider.intent.createIntentSettingsRepository
 import com.mrndstvndv.search.provider.model.ProviderResult
-import com.mrndstvndv.search.provider.model.Query
-import com.mrndstvndv.search.provider.model.TriggerParser
-import com.mrndstvndv.search.provider.model.TriggerResultPolicy
-import com.mrndstvndv.search.provider.model.dynamicTriggerFrequencyQuery
-import com.mrndstvndv.search.provider.settings.AppSearchSettings
-import com.mrndstvndv.search.provider.settings.SettingsRepository
+import com.mrndstvndv.search.provider.settings.FirstResultHighlightMode
 import com.mrndstvndv.search.provider.settings.SearchBarPosition
 import com.mrndstvndv.search.provider.settings.SettingsIconPosition
 import com.mrndstvndv.search.provider.settings.WebSearchSettings
-import com.mrndstvndv.search.provider.system.DeveloperSettingsManager
-import com.mrndstvndv.search.provider.system.SettingsProvider
-import com.mrndstvndv.search.provider.system.createSystemSettingsSettingsRepository
-import com.mrndstvndv.search.provider.termux.TermuxProvider
-import com.mrndstvndv.search.provider.termux.createTermuxSettingsRepository
 import com.mrndstvndv.search.provider.text.TextUtilitiesProvider
-import com.mrndstvndv.search.provider.text.createTextUtilitiesSettingsRepository
-import com.mrndstvndv.search.provider.web.WebSearchProvider
-import com.mrndstvndv.search.provider.web.createWebSearchSettingsRepository
+import com.mrndstvndv.search.ui.SearchViewModel
+import com.mrndstvndv.search.ui.SearchViewModelFactory
 import com.mrndstvndv.search.ui.components.AppListContainer
 import com.mrndstvndv.search.ui.components.AppListSection
 import com.mrndstvndv.search.ui.components.ContactActionData
@@ -141,10 +117,10 @@ import com.mrndstvndv.search.ui.components.SnowSimulationState
 import com.mrndstvndv.search.ui.components.SnowfallBackgroundOverlay
 import com.mrndstvndv.search.ui.components.TriggerChip
 import com.mrndstvndv.search.ui.components.TriggerState
-import com.mrndstvndv.search.ui.components.findTriggerMatch
 import com.mrndstvndv.search.ui.components.rememberSnowSimulationState
 import com.mrndstvndv.search.ui.components.searchBarSnowCap
 import com.mrndstvndv.search.ui.debug.DebugRecompositionOverlay
+import com.mrndstvndv.search.ui.debug.TraceRecomposition
 import com.mrndstvndv.search.ui.settings.AliasCreationDialog
 import com.mrndstvndv.search.ui.theme.LocalIsDarkTheme
 import com.mrndstvndv.search.ui.theme.LocalIsPureBlack
@@ -157,56 +133,53 @@ import com.mrndstvndv.search.ui.theme.spatialSpec
 import com.mrndstvndv.search.util.FaviconLoader
 import com.mrndstvndv.search.util.GitHubUpdateChecker
 import com.mrndstvndv.search.util.SeasonalEasterEgg
-import com.mrndstvndv.search.util.loadAppIconBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 
-private data class SuppressedTriggerMatch(
-    val triggerId: String,
-    val matchedToken: String,
+@Immutable
+private data class AppearanceUiState(
+    val translucentResultsEnabled: Boolean,
+    val backgroundOpacity: Float,
+    val searchBarTransparency: Float,
+    val searchBarBorderThickness: Float,
+    val appListIconBackgroundTransparency: Float,
+    val settingsIconPosition: SettingsIconPosition,
+    val searchBarPosition: SearchBarPosition,
+    val firstResultHighlightEnabled: Boolean,
+    val firstResultHighlightMode: FirstResultHighlightMode,
+    val firstResultBorderThickness: Float,
+    val firstResultChangeAnimationEnabled: Boolean,
+    val firstResultColorAnimationEnabled: Boolean,
+    val showEnterBadge: Boolean,
 )
 
-private data class ResultSortMetadata(
-    val result: ProviderResult,
-    val providerRank: Int,
-    val frequencyScore: Float,
-) {
-    val hasFrequency: Boolean
-        get() = frequencyScore > 0f
-}
+private data class SearchResultsSlice(
+    val providerResults: List<ProviderResult>,
+    val shouldShowResults: Boolean,
+    val matchedAlias: Pair<AliasEntry, String>?,
+)
 
-private fun buildTriggerText(
-    matchedToken: String,
-    payload: String,
-): String =
-    when {
-        matchedToken.isBlank() -> payload
-        payload.isBlank() -> "$matchedToken "
-        else -> "$matchedToken $payload"
-    }
+private data class SearchDialogsSlice(
+    val aliasDialogCandidate: AliasCreationCandidate?,
+    val aliasDialogValue: String,
+    val aliasDialogError: String?,
+    val contactActionData: ContactActionData?,
+    val isPerformingAction: Boolean,
+    val showLoadingOverlay: Boolean,
+)
 
 class SearchActivity : ComponentActivity() {
     companion object {
         private const val MAX_BACKGROUND_BLUR_RADIUS = 80
-        private val SLOW_PROVIDER_IDS = setOf("contacts", "file-search", "termux")
     }
 
     private val viewModel: SearchViewModel by viewModels {
         SearchViewModelFactory((application as SearchApplication).container)
     }
-
-    private val defaultAppIconSize by lazy { resources.getDimensionPixelSize(android.R.dimen.app_icon_size) }
 
     // When launched via the assistant gesture, the system delivers the gesture's
     // ongoing touch events (ACTION_MOVE, ACTION_UP) to this activity's window.
@@ -370,31 +343,13 @@ class SearchActivity : ComponentActivity() {
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         setContent {
             val container = remember(this@SearchActivity) { (application as SearchApplication).container }
-            val textState by viewModel.textState.collectAsState()
-            val uiState by viewModel.uiState.collectAsState()
             val focusRequester = remember { FocusRequester() }
-            val coroutineScope = rememberCoroutineScope()
             val settingsRepository = container.settingsRepository
-            val aliasRepository = container.aliasRepository
-            val aliasEntries by aliasRepository.aliases.collectAsState()
 
-            // Create new provider-specific settings repositories (auto-register for backup)
-            val webSearchSettingsRepo = container.webSearchSettingsRepo
-            val appSearchSettingsRepo = container.appSearchSettingsRepo
-            val textUtilitiesSettingsRepo = container.textUtilitiesSettingsRepo
-            val fileSearchSettingsRepo = container.fileSearchSettingsRepo
-            val systemSettingsSettingsRepo = container.systemSettingsSettingsRepo
-            val contactsSettingsRepo = container.contactsSettingsRepo
-            val termuxSettingsRepo = container.termuxSettingsRepo
-            val intentSettingsRepo = container.intentSettingsRepo
+            val webSearchSettings by container.webSearchSettingsRepo.flow.collectAsState()
+            val appSearchSettings by container.appSearchSettingsRepo.flow.collectAsState()
+            val systemSettingsSettings by container.systemSettingsSettingsRepo.flow.collectAsState()
 
-            // Collect settings from new repositories
-            val webSearchSettings by webSearchSettingsRepo.flow.collectAsState()
-            val appSearchSettings by appSearchSettingsRepo.flow.collectAsState()
-            val fileSearchSettings by fileSearchSettingsRepo.flow.collectAsState()
-            val systemSettingsSettings by systemSettingsSettingsRepo.flow.collectAsState()
-
-            // Collect UI/global settings from old repository
             val translucentResultsEnabled by settingsRepository.translucentResultsEnabled.collectAsState()
             val backgroundOpacity by settingsRepository.backgroundOpacity.collectAsState()
             val searchBarTransparency by settingsRepository.searchBarTransparency.collectAsState()
@@ -424,7 +379,46 @@ class SearchActivity : ComponentActivity() {
             val checkPrereleaseBuilds by settingsRepository.checkPrereleaseBuilds.collectAsState()
             val decemberSnowEnabled by settingsRepository.decemberSnowEnabled.collectAsState()
             val dismissedSnowBannerYear by settingsRepository.dismissedSnowBannerYear.collectAsState()
-            val showEnterBadge = alwaysShowEnterBadge || !hasUsedEnter
+
+            val appearance =
+                remember(
+                    translucentResultsEnabled,
+                    backgroundOpacity,
+                    searchBarTransparency,
+                    searchBarBorderThickness,
+                    appListIconBackgroundTransparency,
+                    settingsIconPosition,
+                    searchBarPosition,
+                    firstResultHighlightEnabled,
+                    firstResultHighlightMode,
+                    firstResultBorderThickness,
+                    firstResultChangeAnimationEnabled,
+                    firstResultColorAnimationEnabled,
+                    alwaysShowEnterBadge,
+                    hasUsedEnter,
+                ) {
+                    AppearanceUiState(
+                        translucentResultsEnabled = translucentResultsEnabled,
+                        backgroundOpacity = backgroundOpacity,
+                        searchBarTransparency = searchBarTransparency,
+                        searchBarBorderThickness = searchBarBorderThickness,
+                        appListIconBackgroundTransparency = appListIconBackgroundTransparency,
+                        settingsIconPosition = settingsIconPosition,
+                        searchBarPosition = searchBarPosition,
+                        firstResultHighlightEnabled = firstResultHighlightEnabled,
+                        firstResultHighlightMode = firstResultHighlightMode,
+                        firstResultBorderThickness = firstResultBorderThickness,
+                        firstResultChangeAnimationEnabled = firstResultChangeAnimationEnabled,
+                        firstResultColorAnimationEnabled = firstResultColorAnimationEnabled,
+                        showEnterBadge = alwaysShowEnterBadge || !hasUsedEnter,
+                    )
+                }
+
+            val hasVisibleResults by remember(viewModel) {
+                viewModel.uiState
+                    .map { it.shouldShowResults && (it.providerResults.isNotEmpty() || it.matchedAlias != null) }
+                    .distinctUntilChanged()
+            }.collectAsState(initial = false)
 
             val isDecember = remember(launchTrigger) { SeasonalEasterEgg.isDecember() }
             val currentYear = remember(launchTrigger) { SeasonalEasterEgg.currentYear() }
@@ -435,7 +429,7 @@ class SearchActivity : ComponentActivity() {
             var loadSantaSprite by remember { mutableStateOf(false) }
 
             LaunchedEffect(launchTrigger, snowEffectActive) {
-                if (snowEffectActive && launchTrigger > 0 && textState.text.isEmpty()) {
+                if (snowEffectActive && launchTrigger > 0 && viewModel.textState.value.text.isEmpty()) {
                     val triggerSanta =
                         motionPreferences.animationsEnabled && SeasonalEasterEgg.shouldTriggerSantaFlyby()
                     if (triggerSanta) {
@@ -445,13 +439,16 @@ class SearchActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(textState.text, snowEffectActive) {
-                val prev = lastSnowQueryText.value
-                val curr = textState.text
-                if (snowEffectActive && prev != curr) {
-                    snowSimulationState.onQueryChanged(prev, curr)
+            LaunchedEffect(snowEffectActive) {
+                if (!snowEffectActive) return@LaunchedEffect
+                viewModel.textState.collect { value ->
+                    val prev = lastSnowQueryText.value
+                    val curr = value.text
+                    if (prev != curr) {
+                        snowSimulationState.onQueryChanged(prev, curr)
+                        lastSnowQueryText.value = curr
+                    }
                 }
-                lastSnowQueryText.value = curr
             }
 
             LaunchedEffect(launchTrigger) {
@@ -461,7 +458,7 @@ class SearchActivity : ComponentActivity() {
             }
 
             val animatedOpacity by rememberMotionAwareFloat(
-                targetValue = if (isLaunched) backgroundOpacity else 0f,
+                targetValue = if (isLaunched) appearance.backgroundOpacity else 0f,
                 durationMillis = if (!revealAnimationEnabled) 0 else (if (isLaunched) 300 else 350),
                 delayMillis = if (isLaunched && revealAnimationEnabled) backgroundAnimationDelayMs else 0,
                 easing = if (isLaunched) FastOutSlowInEasing else FastOutLinearInEasing,
@@ -486,7 +483,7 @@ class SearchActivity : ComponentActivity() {
                     if (value == 0f && isExiting) {
                         finish()
                     }
-                }
+                },
             )
 
             LaunchedEffect(Unit) {
@@ -497,17 +494,9 @@ class SearchActivity : ComponentActivity() {
             }
 
             val fileSearchRepository = container.fileSearchRepository
-            val fileThumbnailRepository = container.fileThumbnailRepository
-            val contactsRepository = container.contactsRepository
-            val rankingRepository = container.rankingRepository
-            val appListRepository = container.appListRepository
             val recentAppsRepository = container.recentAppsRepository
             val pinnedAppsRepository = container.pinnedAppsRepository
             val developerSettingsManager = container.developerSettingsManager
-            val providerOrder by rankingRepository.providerOrder.collectAsState()
-            val useFrequencyRanking by rankingRepository.useFrequencyRanking.collectAsState()
-            val queryBasedRankingEnabled by rankingRepository.queryBasedRankingEnabled.collectAsState()
-
 
             // Initialize developer settings manager if feature is enabled
             LaunchedEffect(systemSettingsSettings.developerToggleEnabled) {
@@ -519,7 +508,7 @@ class SearchActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) {
-                    val settings = fileSearchSettingsRepo.value
+                    val settings = container.fileSearchSettingsRepo.value
                     if (settings.syncOnAppOpen && settings.hasEnabledRoots()) {
                         val lastSync = settings.lastSyncTimestamp
                         val minGap = 60_000L // 1 minute
@@ -570,149 +559,130 @@ class SearchActivity : ComponentActivity() {
                 }
             }
 
-            val aliasResult = uiState.matchedAlias?.let { (entry, normalizedText) ->
-                buildAliasResult(entry, normalizedText, webSearchSettings, appSearchSettings)
-            }
-            val displayedResults = remember(uiState.providerResults, aliasResult) {
-                buildList {
-                    aliasResult?.let { add(it) }
-                    addAll(uiState.providerResults)
-                }
-            }
-
-
-
             var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
 
-            fun startPendingAction(result: ProviderResult?) {
-                val action = result?.onSelect ?: return
-                if (uiState.isPerformingAction) return
-                viewModel.setIsPerformingAction(true)
-                viewModel.recordResultUsage(result)
-                pendingAction = PendingAction(action, result.keepOverlayUntilExit)
-            }
-
-            fun textFieldValueAtEnd(text: String): TextFieldValue =
-                TextFieldValue(
-                    text = text,
-                    selection = TextRange(text.length),
-                )
-
-            fun handleResultSelection(result: ProviderResult?): Boolean {
-                val candidate = result ?: return false
-                val prefillQuery = candidate.extras[TextUtilitiesProvider.PREFILL_QUERY_EXTRA] as? String
-                if (prefillQuery != null) {
-                    viewModel.recordResultUsage(candidate)
-                    if (uiState.triggerState != null) return true
-                    viewModel.applyPrefillQuery(prefillQuery)
-                    return true
-                }
-                if (candidate.providerId == "contacts") {
-                    @Suppress("UNCHECKED_CAST")
-                    val phoneNumbers = candidate.extras[ContactsProvider.EXTRA_PHONE_NUMBERS] as? List<PhoneNumber> ?: emptyList()
-                    val displayName = candidate.extras[ContactsProvider.EXTRA_DISPLAY_NAME] as? String ?: candidate.title
-                    val isSimNumber = candidate.extras[ContactsProvider.EXTRA_IS_SIM_NUMBER] as? Boolean ?: false
-                    viewModel.setContactActionData(
-                        ContactActionData(
-                            contactId = candidate.extras[ContactsProvider.EXTRA_CONTACT_ID] as? String,
-                            lookupKey = candidate.extras[ContactsProvider.EXTRA_LOOKUP_KEY] as? String,
-                            displayName = displayName,
-                            phoneNumbers = phoneNumbers,
-                            isSimNumber = isSimNumber,
-                        )
-                    )
-                    viewModel.recordResultUsage(candidate)
-                    return true
-                }
-                if (candidate.onSelect != null) {
-                    startPendingAction(candidate)
-                    return true
-                }
-                return false
-            }
-
-            LaunchedEffect(uiState.triggerState?.trigger?.id, uiState.triggerState?.matchedToken) {
-                val activeTrigger = uiState.triggerState
-                if (activeTrigger != null && textState.text != activeTrigger.payload) {
-                    viewModel.onSearchChange(textFieldValueAtEnd(activeTrigger.payload))
-                }
-                focusRequester.requestFocus()
-            }
-
-            fun openSettingsScreen() {
-                val intent =
-                    Intent(this@SearchActivity, SettingsActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                finish()
-            }
-
-            fun openSnowSettingsScreen() {
-                val intent =
-                    Intent(this@SearchActivity, SettingsActivity::class.java)
-                        .putExtra(SettingsActivity.EXTRA_SCREEN, SettingsActivity.SCREEN_APPEARANCE)
-                        .putExtra(SettingsActivity.EXTRA_HIGHLIGHT_SNOW, true)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                startActivity(intent)
-                finish()
-            }
-
-            fun openSantaAssetPack() {
-                val intent =
-                    Intent(Intent.ACTION_VIEW, SeasonalEasterEgg.SANTA_ASSET_PACK_URL.toUri())
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                finish()
-            }
-
-            fun openSystemSettingsScreen() {
-                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                finish()
-            }
-
-            fun submitSearch() {
-                val primaryResult = displayedResults.firstOrNull()
-                val query = textState.text.trim()
-                val canSubmitQuery =
-                    query.isNotEmpty() &&
-                        (enabledProviders["web-search"] != false || Patterns.WEB_URL.matcher(query).matches())
-                val hasSubmissionTarget = primaryResult != null || canSubmitQuery
-
-                if (hasSubmissionTarget) {
-                    settingsRepository.markEnterUsed()
+            val startPendingAction: (ProviderResult?) -> Unit =
+                remember(viewModel) {
+                    { result ->
+                        val action = result?.onSelect
+                        if (action != null && !viewModel.uiState.value.isPerformingAction) {
+                            viewModel.setIsPerformingAction(true)
+                            viewModel.recordResultUsage(result)
+                            pendingAction = PendingAction(action, result.keepOverlayUntilExit)
+                        }
+                    }
                 }
 
-                val handled = handleResultSelection(primaryResult)
-                if (handled) return
-
-                if (canSubmitQuery) {
-                    handleQuerySubmission(query)
+            val handleResultSelection: (ProviderResult?) -> Boolean =
+                remember(viewModel, startPendingAction) {
+                    { result ->
+                        val candidate = result
+                        when {
+                            candidate == null -> false
+                            candidate.extras[TextUtilitiesProvider.PREFILL_QUERY_EXTRA] is String -> {
+                                val prefillQuery = candidate.extras[TextUtilitiesProvider.PREFILL_QUERY_EXTRA] as String
+                                viewModel.recordResultUsage(candidate)
+                                if (viewModel.uiState.value.triggerState == null) {
+                                    viewModel.applyPrefillQuery(prefillQuery)
+                                }
+                                true
+                            }
+                            candidate.providerId == "contacts" -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val phoneNumbers = candidate.extras[ContactsProvider.EXTRA_PHONE_NUMBERS] as? List<PhoneNumber> ?: emptyList()
+                                val displayName = candidate.extras[ContactsProvider.EXTRA_DISPLAY_NAME] as? String ?: candidate.title
+                                val isSimNumber = candidate.extras[ContactsProvider.EXTRA_IS_SIM_NUMBER] as? Boolean ?: false
+                                viewModel.setContactActionData(
+                                    ContactActionData(
+                                        contactId = candidate.extras[ContactsProvider.EXTRA_CONTACT_ID] as? String,
+                                        lookupKey = candidate.extras[ContactsProvider.EXTRA_LOOKUP_KEY] as? String,
+                                        displayName = displayName,
+                                        phoneNumbers = phoneNumbers,
+                                        isSimNumber = isSimNumber,
+                                    ),
+                                )
+                                viewModel.recordResultUsage(candidate)
+                                true
+                            }
+                            candidate.onSelect != null -> {
+                                startPendingAction(candidate)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
                 }
-            }
 
+            val openSettingsScreen: () -> Unit =
+                remember(this@SearchActivity) {
+                    {
+                        val intent =
+                            Intent(this@SearchActivity, SettingsActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        finish()
+                    }
+                }
 
+            val openSnowSettingsScreen: () -> Unit =
+                remember(this@SearchActivity) {
+                    {
+                        val intent =
+                            Intent(this@SearchActivity, SettingsActivity::class.java)
+                                .putExtra(SettingsActivity.EXTRA_SCREEN, SettingsActivity.SCREEN_APPEARANCE)
+                                .putExtra(SettingsActivity.EXTRA_HIGHLIGHT_SNOW, true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        startActivity(intent)
+                        finish()
+                    }
+                }
+
+            val openSantaAssetPack: () -> Unit =
+                remember(this@SearchActivity) {
+                    {
+                        val intent =
+                            Intent(Intent.ACTION_VIEW, SeasonalEasterEgg.SANTA_ASSET_PACK_URL.toUri())
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        finish()
+                    }
+                }
+
+            val openSystemSettingsScreen: () -> Unit =
+                remember(this@SearchActivity) {
+                    {
+                        startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        finish()
+                    }
+                }
+
+            val submitSearch: () -> Unit =
+                remember(viewModel, settingsRepository, enabledProviders, webSearchSettings, handleResultSelection) {
+                    {
+                        val currentState = viewModel.uiState.value
+                        val aliasResult =
+                            currentState.matchedAlias?.let { (entry, normalizedText) ->
+                                buildAliasResult(entry, normalizedText, webSearchSettings)
+                            }
+                        val primaryResult = aliasResult ?: currentState.providerResults.firstOrNull()
+                        val query = viewModel.textState.value.text.trim()
+                        val canSubmitQuery =
+                            query.isNotEmpty() &&
+                                (enabledProviders["web-search"] != false || Patterns.WEB_URL.matcher(query).matches())
+                        val hasSubmissionTarget = primaryResult != null || canSubmitQuery
+
+                        if (hasSubmissionTarget) {
+                            settingsRepository.markEnterUsed()
+                        }
+
+                        if (!handleResultSelection(primaryResult) && canSubmitQuery) {
+                            handleQuerySubmission(query)
+                        }
+                    }
+                }
 
             SearchTheme(themePreferences = themePreferences, motionPreferences = motionPreferences) {
-                val hasVisibleResults = uiState.shouldShowResults && displayedResults.isNotEmpty()
-
-                // No spacer-weight animation — per-frame Animatable.value reads in composition
-                // would force recomposition on every animation frame under SSM.
-                // Instead we use constant weight distribution + AnimatedVisibility on ItemsList
-                // for smooth enter/exit of results; the search bar snaps between centered and bottom.
-                // The visual transition is masked by ItemsList's fade+expand animation.
                 val spacerWeight = if (hasVisibleResults) 0.01f else 1f
-
-                val tintedPrimaryBackground =
-                    if (LocalIsPureBlack.current) {
-                        androidx.compose.ui.graphics.Color.Black
-                    } else {
-                        lerp(
-                            start = MaterialTheme.colorScheme.surfaceBright,
-                            stop = MaterialTheme.colorScheme.primaryContainer,
-                            fraction = 0.65f,
-                        )
-                    }
-                val backgroundColor = tintedPrimaryBackground.copy(alpha = animatedOpacity.coerceIn(0f, 1f))
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -726,54 +696,22 @@ class SearchActivity : ComponentActivity() {
                             }
                         },
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .drawBehind {
-                                val center = this.center
-                                val featherWidthPx = 80.dp.toPx()
-                                val maxRadius = (kotlin.math.hypot(size.width, size.height) / 2f) + featherWidthPx
-                                val currentRadius = maxRadius * animatedFraction
-                                val color = tintedPrimaryBackground.copy(alpha = animatedOpacity.coerceIn(0f, 1f))
-                                if (currentRadius > 0f) {
-                                    val startFadeRatio = ((currentRadius - featherWidthPx) / currentRadius).coerceIn(0f, 1f)
-                                    val brush = Brush.radialGradient(
-                                        0f to color,
-                                        startFadeRatio to color,
-                                        1f to color.copy(alpha = 0f),
-                                        center = center,
-                                        radius = currentRadius,
-                                    )
-                                    drawCircle(
-                                        brush = brush,
-                                        radius = currentRadius,
-                                        center = center,
-                                    )
-                                }
-                            }
+                    SearchBackgroundLayer(
+                        animatedFraction = { animatedFraction },
+                        animatedOpacity = { animatedOpacity },
+                        snowEffectActive = snowEffectActive,
+                        snowSimulationState = snowSimulationState,
+                        animationsEnabled = motionPreferences.animationsEnabled,
+                        loadSantaSprite = loadSantaSprite,
                     )
-                    if (snowEffectActive) {
-                        SnowfallBackgroundOverlay(
-                            state = snowSimulationState,
-                            enabled = true,
-                            animate = motionPreferences.animationsEnabled,
-                            isDarkTheme = LocalIsDarkTheme.current,
-                            loadSantaSprite = loadSantaSprite,
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        alpha = animatedFraction
-                                    },
-                        )
-                    }
+
                     Box(
                         Modifier
                             .fillMaxSize()
                             .padding(top = 50.dp)
                             .graphicsLayer {
                                 alpha = animatedFraction
-                            }
+                            },
                     ) {
                         Column(
                             modifier =
@@ -781,116 +719,183 @@ class SearchActivity : ComponentActivity() {
                                     .fillMaxSize()
                                     .padding(horizontal = 16.dp),
                         ) {
-                        if (searchBarPosition == SearchBarPosition.TOP) {
-                            Spacer(Modifier.weight(spacerWeight))
-                        } else if (searchBarPosition == SearchBarPosition.BOTTOM && hasVisibleResults) {
-                            Spacer(Modifier.weight(0.01f))
-                        }
-
-                        if (searchBarPosition == SearchBarPosition.BOTTOM && hasVisibleResults) {
-                            motionAwareVisibility(
-                                visible = hasVisibleResults,
-                                modifier =
-                                    Modifier
-                                        .weight(1f)
-                                        .padding(bottom = 8.dp),
-                                enter =
-                                    fadeIn(animationSpec = effectsSpec(MotionSpeed.Default)) +
-                                        expandVertically(
-                                            expandFrom = Alignment.Top,
-                                            animationSpec = spatialSpec(MotionSpeed.Default),
-                                        ),
-                                exit =
-                                    fadeOut(animationSpec = effectsSpec(MotionSpeed.Fast)) +
-                                        shrinkVertically(
-                                            shrinkTowards = Alignment.Top,
-                                            animationSpec = spatialSpec(MotionSpeed.Fast),
-                                        ),
-                            ) {
-                                ItemsList(
-                                    modifier = Modifier.fillMaxSize(),
-                                    results = displayedResults,
-                                    onItemClick = { result -> handleResultSelection(result) },
-                                    onItemLongPress = onItemLongPress@{ result ->
-                                        val target = result.aliasTarget ?: return@onItemLongPress
-                                        val suggestion = sanitizeAliasSuggestion(result.title)
-                                        viewModel.showAliasDialog(
-                                            AliasCreationCandidate(
-                                                target = target,
-                                                suggestion = suggestion,
-                                                description = result.subtitle ?: result.title,
-                                            )
-                                        )
-                                    },
-                                    translucentItems = translucentResultsEnabled,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
-                                    reverseOrder = true,
-                                    showEnterBadge = showEnterBadge,
-                                    firstResultHighlightEnabled = firstResultHighlightEnabled,
-                                    firstResultHighlightMode = firstResultHighlightMode,
-                                    firstResultBorderThickness = firstResultBorderThickness,
-                                    animateFirstResultChanges = firstResultChangeAnimationEnabled,
-                                    animateFirstResultColorPulse = firstResultColorAnimationEnabled,
-                                )
+                            if (appearance.searchBarPosition == SearchBarPosition.TOP) {
+                                Spacer(Modifier.weight(spacerWeight))
+                            } else if (appearance.searchBarPosition == SearchBarPosition.BOTTOM && hasVisibleResults) {
+                                Spacer(Modifier.weight(0.01f))
                             }
-                        }
-                        if (searchBarPosition == SearchBarPosition.BOTTOM) {
-                            val density = LocalDensity.current
-                            val imeInsets = WindowInsets.ime
 
-                            BoxWithConstraints(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .then(
-                                            if (!hasVisibleResults) {
-                                                Modifier.weight(1f)
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                            ) {
-                                val keyboardHeightPx = imeInsets.getBottom(density)
-                                val keyboardHeightDp = with(density) { keyboardHeightPx.toDp() }
-                                val containerHeight = maxHeight
-                                val searchBarHeight = 56.dp
-                                val appListHeight = if (appSearchSettings.appListEnabled && !hasVisibleResults) 64.dp else 0.dp
-                                val totalContentHeight = searchBarHeight + appListHeight + 10.dp
+                            if (appearance.searchBarPosition == SearchBarPosition.BOTTOM && hasVisibleResults) {
+                                motionAwareVisibility(
+                                    visible = hasVisibleResults,
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .padding(bottom = 8.dp),
+                                    enter =
+                                        fadeIn(animationSpec = effectsSpec(MotionSpeed.Default)) +
+                                            expandVertically(
+                                                expandFrom = Alignment.Top,
+                                                animationSpec = spatialSpec(MotionSpeed.Default),
+                                            ),
+                                    exit =
+                                        fadeOut(animationSpec = effectsSpec(MotionSpeed.Fast)) +
+                                            shrinkVertically(
+                                                shrinkTowards = Alignment.Top,
+                                                animationSpec = spatialSpec(MotionSpeed.Fast),
+                                            ),
+                                ) {
+                                    SearchResultsHost(
+                                        viewModel = viewModel,
+                                        webSearchSettings = webSearchSettings,
+                                        buildAliasResult = { entry, normalizedText, webSettings ->
+                                            buildAliasResult(entry, normalizedText, webSettings)
+                                        },
+                                        onItemClick = handleResultSelection,
+                                        sanitizeAliasSuggestion = ::sanitizeAliasSuggestion,
+                                        appearance = appearance,
+                                        reverseOrder = true,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
+                                    )
+                                }
+                            }
 
-                                val centeringPadding =
-                                    if (!hasVisibleResults) {
-                                        ((containerHeight - totalContentHeight) / 2).coerceAtLeast(0.dp)
-                                    } else {
-                                        0.dp
-                                    }
+                            if (appearance.searchBarPosition == SearchBarPosition.BOTTOM) {
+                                val density = LocalDensity.current
+                                val imeInsets = WindowInsets.ime
 
-                                val centeredBottomPosition = containerHeight / 2 + totalContentHeight / 2
-                                val keyboardTopPosition = containerHeight - keyboardHeightDp
-                                val shouldPushUp = centeredBottomPosition > keyboardTopPosition && keyboardHeightPx > 0
-                                val needsKeyboardPadding = hasVisibleResults && keyboardHeightPx > 0
-
-                                val targetPadding =
-                                    when {
-                                        needsKeyboardPadding -> keyboardHeightDp
-                                        shouldPushUp -> keyboardHeightDp
-                                        !hasVisibleResults -> centeringPadding
-                                        else -> 0.dp
-                                    }
-
-                                val animatedBottomPadding by animateDpAsState(
-                                    targetValue = targetPadding,
-                                    animationSpec = spatialSpec(MotionSpeed.Default),
-                                    label = "keyboardPadding",
-                                )
-
-                                Column(
+                                BoxWithConstraints(
                                     modifier =
                                         Modifier
                                             .fillMaxWidth()
-                                            .align(Alignment.BottomCenter)
-                                            .padding(bottom = animatedBottomPadding.coerceAtLeast(0.dp)),
-                                    verticalArrangement = Arrangement.Center,
+                                            .then(
+                                                if (!hasVisibleResults) {
+                                                    Modifier.weight(1f)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
                                 ) {
+                                    val keyboardHeightPx = imeInsets.getBottom(density)
+                                    val keyboardHeightDp = with(density) { keyboardHeightPx.toDp() }
+                                    val containerHeight = maxHeight
+                                    val searchBarHeight = 56.dp
+                                    val appListHeight = if (appSearchSettings.appListEnabled && !hasVisibleResults) 64.dp else 0.dp
+                                    val totalContentHeight = searchBarHeight + appListHeight + 10.dp
+
+                                    val centeringPadding =
+                                        if (!hasVisibleResults) {
+                                            ((containerHeight - totalContentHeight) / 2).coerceAtLeast(0.dp)
+                                        } else {
+                                            0.dp
+                                        }
+
+                                    val centeredBottomPosition = containerHeight / 2 + totalContentHeight / 2
+                                    val keyboardTopPosition = containerHeight - keyboardHeightDp
+                                    val shouldPushUp = centeredBottomPosition > keyboardTopPosition && keyboardHeightPx > 0
+                                    val needsKeyboardPadding = hasVisibleResults && keyboardHeightPx > 0
+
+                                    val targetPadding =
+                                        when {
+                                            needsKeyboardPadding -> keyboardHeightDp
+                                            shouldPushUp -> keyboardHeightDp
+                                            !hasVisibleResults -> centeringPadding
+                                            else -> 0.dp
+                                        }
+
+                                    val animatedBottomPadding by animateDpAsState(
+                                        targetValue = targetPadding,
+                                        animationSpec = spatialSpec(MotionSpeed.Default),
+                                        label = "keyboardPadding",
+                                    )
+
+                                    Column(
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = animatedBottomPadding.coerceAtLeast(0.dp)),
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        if (showUpdateBanner && !hasVisibleResults) {
+                                            activeUpdateResult?.let { update ->
+                                                UpdateBanner(
+                                                    result = update,
+                                                    onDismiss = {
+                                                        showUpdateBanner = false
+                                                        settingsRepository.setDismissedVersion(update.version)
+                                                    },
+                                                    onDownload = {
+                                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
+                                                        browserIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                        startActivity(browserIntent)
+                                                    },
+                                                    firstResultHighlightEnabled = appearance.firstResultHighlightEnabled,
+                                                    firstResultBorderThickness = appearance.firstResultBorderThickness,
+                                                    translucentResultsEnabled = appearance.translucentResultsEnabled,
+                                                )
+                                            }
+                                        }
+                                        if (showSnowBanner && !hasVisibleResults) {
+                                            SnowBanner(
+                                                onDismiss = {
+                                                    settingsRepository.setDismissedSnowBannerYear(currentYear)
+                                                },
+                                                onOpenSettings = openSnowSettingsScreen,
+                                                firstResultHighlightEnabled = appearance.firstResultHighlightEnabled,
+                                                firstResultBorderThickness = appearance.firstResultBorderThickness,
+                                                translucentResultsEnabled = appearance.translucentResultsEnabled,
+                                            )
+                                        }
+                                        SearchBarHost(
+                                            viewModel = viewModel,
+                                            focusRequester = focusRequester,
+                                            settingsIconPosition = appearance.settingsIconPosition,
+                                            searchBarTransparency = appearance.searchBarTransparency,
+                                            searchBarBorderThickness = appearance.searchBarBorderThickness,
+                                            onSubmitSearch = submitSearch,
+                                            onOpenSettings = openSettingsScreen,
+                                            onOpenSystemSettings = openSystemSettingsScreen,
+                                            snowState = if (snowEffectActive) snowSimulationState else null,
+                                            snowEnabled = snowEffectActive,
+                                        )
+
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        val shouldCenterAppList =
+                                            appSearchSettings.centerAppList &&
+                                                appearance.settingsIconPosition != SettingsIconPosition.BELOW
+                                        val showAppList =
+                                            appSearchSettings.appListEnabled &&
+                                                (!appSearchSettings.hideAppListWhenResultsVisible || !hasVisibleResults)
+                                        AppListContainer(
+                                            visible = showAppList,
+                                            shouldCenter = shouldCenterAppList,
+                                            showSettingsIcon = appearance.settingsIconPosition == SettingsIconPosition.BELOW,
+                                            onSettingsClick = openSettingsScreen,
+                                            onSettingsLongClick = openSystemSettingsScreen,
+                                        ) {
+                                            AppListSection(
+                                                appListType = appSearchSettings.appListType,
+                                                recentAppsRepository = recentAppsRepository,
+                                                pinnedAppsRepository = pinnedAppsRepository,
+                                                isReversedRecent = appSearchSettings.reverseRecentAppsOrder,
+                                                isReversedPinned = appSearchSettings.reversePinnedAppsOrder,
+                                                pinnedOnLeft = appSearchSettings.bothLayoutPinnedOnLeft,
+                                                filterPinnedFromRecentsInBoth = appSearchSettings.filterPinnedFromRecentsInBoth,
+                                                shouldCenter = shouldCenterAppList,
+                                                appIconBackgroundTransparency = appearance.appListIconBackgroundTransparency,
+                                                modifier =
+                                                    Modifier
+                                                        .weight(1f)
+                                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                                visible = showAppList,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
+                                }
+                            } else {
+                                Column(Modifier.fillMaxWidth()) {
                                     if (showUpdateBanner && !hasVisibleResults) {
                                         activeUpdateResult?.let { update ->
                                             UpdateBanner(
@@ -904,9 +909,9 @@ class SearchActivity : ComponentActivity() {
                                                     browserIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
                                                     startActivity(browserIntent)
                                                 },
-                                                firstResultHighlightEnabled = firstResultHighlightEnabled,
-                                                firstResultBorderThickness = firstResultBorderThickness,
-                                                translucentResultsEnabled = translucentResultsEnabled,
+                                                firstResultHighlightEnabled = appearance.firstResultHighlightEnabled,
+                                                firstResultBorderThickness = appearance.firstResultBorderThickness,
+                                                translucentResultsEnabled = appearance.translucentResultsEnabled,
                                             )
                                         }
                                     }
@@ -915,24 +920,21 @@ class SearchActivity : ComponentActivity() {
                                             onDismiss = {
                                                 settingsRepository.setDismissedSnowBannerYear(currentYear)
                                             },
-                                            onOpenSettings = ::openSnowSettingsScreen,
-                                            firstResultHighlightEnabled = firstResultHighlightEnabled,
-                                            firstResultBorderThickness = firstResultBorderThickness,
-                                            translucentResultsEnabled = translucentResultsEnabled,
+                                            onOpenSettings = openSnowSettingsScreen,
+                                            firstResultHighlightEnabled = appearance.firstResultHighlightEnabled,
+                                            firstResultBorderThickness = appearance.firstResultBorderThickness,
+                                            translucentResultsEnabled = appearance.translucentResultsEnabled,
                                         )
                                     }
-                                    SearchBar(
-                                        textState = textState,
-                                        onSearchChange = viewModel::onSearchChange,
-                                        triggerState = uiState.triggerState,
-                                        onDismissTrigger = viewModel::dismissTrigger,
+                                    SearchBarHost(
+                                        viewModel = viewModel,
                                         focusRequester = focusRequester,
-                                        settingsIconPosition = settingsIconPosition,
-                                        searchBarTransparency = searchBarTransparency,
-                                        searchBarBorderThickness = searchBarBorderThickness,
-                                        onSubmitSearch = ::submitSearch,
-                                        onOpenSettings = ::openSettingsScreen,
-                                        onOpenSystemSettings = ::openSystemSettingsScreen,
+                                        settingsIconPosition = appearance.settingsIconPosition,
+                                        searchBarTransparency = appearance.searchBarTransparency,
+                                        searchBarBorderThickness = appearance.searchBarBorderThickness,
+                                        onSubmitSearch = submitSearch,
+                                        onOpenSettings = openSettingsScreen,
+                                        onOpenSystemSettings = openSystemSettingsScreen,
                                         snowState = if (snowEffectActive) snowSimulationState else null,
                                         snowEnabled = snowEffectActive,
                                     )
@@ -940,25 +942,16 @@ class SearchActivity : ComponentActivity() {
                                     Spacer(modifier = Modifier.height(4.dp))
                                     val shouldCenterAppList =
                                         appSearchSettings.centerAppList &&
-                                            settingsIconPosition != SettingsIconPosition.BELOW
+                                            appearance.settingsIconPosition != SettingsIconPosition.BELOW
                                     val showAppList =
                                         appSearchSettings.appListEnabled &&
                                             (!appSearchSettings.hideAppListWhenResultsVisible || !hasVisibleResults)
                                     AppListContainer(
                                         visible = showAppList,
                                         shouldCenter = shouldCenterAppList,
-                                        showSettingsIcon = settingsIconPosition == SettingsIconPosition.BELOW,
-                                        onSettingsClick = {
-                                            val intent =
-                                                Intent(this@SearchActivity, SettingsActivity::class.java)
-                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            startActivity(intent)
-                                            finish()
-                                        },
-                                        onSettingsLongClick = {
-                                            startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                            finish()
-                                        },
+                                        showSettingsIcon = appearance.settingsIconPosition == SettingsIconPosition.BELOW,
+                                        onSettingsClick = openSettingsScreen,
+                                        onSettingsLongClick = openSystemSettingsScreen,
                                     ) {
                                         AppListSection(
                                             appListType = appSearchSettings.appListType,
@@ -969,7 +962,7 @@ class SearchActivity : ComponentActivity() {
                                             pinnedOnLeft = appSearchSettings.bothLayoutPinnedOnLeft,
                                             filterPinnedFromRecentsInBoth = appSearchSettings.filterPinnedFromRecentsInBoth,
                                             shouldCenter = shouldCenterAppList,
-                                            appIconBackgroundTransparency = appListIconBackgroundTransparency,
+                                            appIconBackgroundTransparency = appearance.appListIconBackgroundTransparency,
                                             modifier =
                                                 Modifier
                                                     .weight(1f)
@@ -979,224 +972,57 @@ class SearchActivity : ComponentActivity() {
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
                                 }
-                            }
-                        } else {
-                            Column(Modifier.fillMaxWidth()) {
-                                if (showUpdateBanner && !hasVisibleResults) {
-                                    activeUpdateResult?.let { update ->
-                                        UpdateBanner(
-                                            result = update,
-                                            onDismiss = {
-                                                showUpdateBanner = false
-                                                settingsRepository.setDismissedVersion(update.version)
-                                            },
-                                            onDownload = {
-                                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
-                                                browserIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                                startActivity(browserIntent)
-                                            },
-                                            firstResultHighlightEnabled = firstResultHighlightEnabled,
-                                            firstResultBorderThickness = firstResultBorderThickness,
-                                            translucentResultsEnabled = translucentResultsEnabled,
-                                        )
-                                    }
+
+                                if (!hasVisibleResults) {
+                                    Spacer(Modifier.weight(spacerWeight))
                                 }
-                                if (showSnowBanner && !hasVisibleResults) {
-                                    SnowBanner(
-                                        onDismiss = {
-                                            settingsRepository.setDismissedSnowBannerYear(currentYear)
-                                        },
-                                        onOpenSettings = ::openSnowSettingsScreen,
-                                        firstResultHighlightEnabled = firstResultHighlightEnabled,
-                                        firstResultBorderThickness = firstResultBorderThickness,
-                                        translucentResultsEnabled = translucentResultsEnabled,
-                                    )
-                                }
-                                SearchBar(
-                                    textState = textState,
-                                    onSearchChange = viewModel::onSearchChange,
-                                    triggerState = uiState.triggerState,
-                                    onDismissTrigger = viewModel::dismissTrigger,
-                                    focusRequester = focusRequester,
-                                    settingsIconPosition = settingsIconPosition,
-                                    searchBarTransparency = searchBarTransparency,
-                                    searchBarBorderThickness = searchBarBorderThickness,
-                                    onSubmitSearch = ::submitSearch,
-                                    onOpenSettings = ::openSettingsScreen,
-                                    onOpenSystemSettings = ::openSystemSettingsScreen,
-                                    snowState = if (snowEffectActive) snowSimulationState else null,
-                                    snowEnabled = snowEffectActive,
-                                )
 
-                                Spacer(modifier = Modifier.height(4.dp))
-                                val shouldCenterAppList =
-                                    appSearchSettings.centerAppList &&
-                                        settingsIconPosition != SettingsIconPosition.BELOW
-                                val showAppList =
-                                    appSearchSettings.appListEnabled &&
-                                        (!appSearchSettings.hideAppListWhenResultsVisible || !hasVisibleResults)
-                                AppListContainer(
-                                    visible = showAppList,
-                                    shouldCenter = shouldCenterAppList,
-                                    showSettingsIcon = settingsIconPosition == SettingsIconPosition.BELOW,
-                                    onSettingsClick = {
-                                        val intent =
-                                            Intent(this@SearchActivity, SettingsActivity::class.java)
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        startActivity(intent)
-                                        finish()
-                                    },
-                                    onSettingsLongClick = {
-                                        startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                        finish()
-                                    },
-                                ) {
-                                    AppListSection(
-                                        appListType = appSearchSettings.appListType,
-                                        recentAppsRepository = recentAppsRepository,
-                                        pinnedAppsRepository = pinnedAppsRepository,
-                                        isReversedRecent = appSearchSettings.reverseRecentAppsOrder,
-                                        isReversedPinned = appSearchSettings.reversePinnedAppsOrder,
-                                        pinnedOnLeft = appSearchSettings.bothLayoutPinnedOnLeft,
-                                        filterPinnedFromRecentsInBoth = appSearchSettings.filterPinnedFromRecentsInBoth,
-                                        shouldCenter = shouldCenterAppList,
-                                        appIconBackgroundTransparency = appListIconBackgroundTransparency,
-                                        modifier =
-                                            Modifier
-                                                .weight(1f)
-                                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                                        visible = showAppList,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
-
-                            if (!hasVisibleResults) {
-                                Spacer(Modifier.weight(spacerWeight))
-                            }
-
-                            motionAwareVisibility(
-                                visible = hasVisibleResults,
-                                modifier =
-                                    Modifier
-                                        .weight(if (hasVisibleResults) 1f else 0.01f)
-                                        .imePadding()
-                                        .padding(bottom = 8.dp),
-                                enter =
-                                    fadeIn(animationSpec = effectsSpec(MotionSpeed.Default)) +
-                                        expandVertically(
-                                            expandFrom = Alignment.Top,
-                                            animationSpec = spatialSpec(MotionSpeed.Default),
-                                        ),
-                                exit =
-                                    fadeOut(animationSpec = effectsSpec(MotionSpeed.Fast)) +
-                                        shrinkVertically(
-                                            shrinkTowards = Alignment.Top,
-                                            animationSpec = spatialSpec(MotionSpeed.Fast),
-                                        ),
-                            ) {
-                                ItemsList(
-                                    modifier = Modifier.fillMaxSize(),
-                                    results = displayedResults,
-                                    onItemClick = { result -> handleResultSelection(result) },
-                                    onItemLongPress = onItemLongPress@{ result ->
-                                        val target = result.aliasTarget ?: return@onItemLongPress
-                                        val suggestion = sanitizeAliasSuggestion(result.title)
-                                        viewModel.showAliasDialog(
-                                            AliasCreationCandidate(
-                                                target = target,
-                                                suggestion = suggestion,
-                                                description = result.subtitle ?: result.title,
-                                            )
-                                        )
-                                    },
-                                    translucentItems = translucentResultsEnabled,
-                                    showEnterBadge = showEnterBadge,
-                                    firstResultHighlightEnabled = firstResultHighlightEnabled,
-                                    firstResultHighlightMode = firstResultHighlightMode,
-                                    firstResultBorderThickness = firstResultBorderThickness,
-                                    animateFirstResultChanges = firstResultChangeAnimationEnabled,
-                                    animateFirstResultColorPulse = firstResultColorAnimationEnabled,
-                                )
-                            }
-                        }
-                    }
-
-                    if (uiState.isPerformingAction) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { },
-                        ) {
-                            if (uiState.showLoadingOverlay) {
-                                Box(
+                                motionAwareVisibility(
+                                    visible = hasVisibleResults,
                                     modifier =
                                         Modifier
-                                            .align(Alignment.Center)
-                                            .background(
-                                                color =
-                                                    MaterialTheme.colorScheme
-                                                        .surfaceColorAtElevation(6.dp)
-                                                        .copy(alpha = 0.95f),
-                                                shape = RoundedCornerShape(28.dp),
-                                            ).padding(horizontal = 28.dp, vertical = 24.dp),
+                                            .weight(if (hasVisibleResults) 1f else 0.01f)
+                                            .imePadding()
+                                            .padding(bottom = 8.dp),
+                                    enter =
+                                        fadeIn(animationSpec = effectsSpec(MotionSpeed.Default)) +
+                                            expandVertically(
+                                                expandFrom = Alignment.Top,
+                                                animationSpec = spatialSpec(MotionSpeed.Default),
+                                            ),
+                                    exit =
+                                        fadeOut(animationSpec = effectsSpec(MotionSpeed.Fast)) +
+                                            shrinkVertically(
+                                                shrinkTowards = Alignment.Top,
+                                                animationSpec = spatialSpec(MotionSpeed.Fast),
+                                            ),
                                 ) {
-                                    LoadingIndicator(
-                                        modifier =
-                                            Modifier
-                                                .size(48.dp),
+                                    SearchResultsHost(
+                                        viewModel = viewModel,
+                                        webSearchSettings = webSearchSettings,
+                                        buildAliasResult = { entry, normalizedText, webSettings ->
+                                            buildAliasResult(entry, normalizedText, webSettings)
+                                        },
+                                        onItemClick = handleResultSelection,
+                                        sanitizeAliasSuggestion = ::sanitizeAliasSuggestion,
+                                        appearance = appearance,
+                                        reverseOrder = false,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                     )
                                 }
                             }
                         }
                     }
-                }
-            }
 
-                uiState.aliasDialogCandidate?.let { candidate ->
-                    AliasCreationDialog(
-                        candidate = candidate,
-                        alias = uiState.aliasDialogValue,
-                        errorMessage = uiState.aliasDialogError,
-                        onAliasChange = { viewModel.onAliasDialogValueChange(it) },
-                        onDismiss = { viewModel.dismissAliasDialog() },
-                        onSave = { viewModel.confirmAliasCreation() },
+                    SearchDialogsHost(
+                        viewModel = viewModel,
+                        activityIndicatorDelayMs = activityIndicatorDelayMs,
+                        onFinish = { finish() },
                     )
-                }
 
-                // Contact action sheet
-                uiState.contactActionData?.let { contact ->
-                    ContactActionSheet(
-                        contact = contact,
-                        onDismiss = { viewModel.dismissContactActionSheet() },
-                        onActionComplete = {
-                            viewModel.dismissContactActionSheet()
-                            finish()
-                        },
+                    DebugRecompositionOverlay(
+                        modifier = Modifier.fillMaxSize().zIndex(10f),
                     )
-                }
-
-                DebugRecompositionOverlay(
-                    modifier = Modifier.fillMaxSize().zIndex(10f),
-                )
-            }
-
-            LaunchedEffect(uiState.isPerformingAction, activityIndicatorDelayMs) {
-                if (uiState.isPerformingAction) {
-                    viewModel.setShowLoadingOverlay(false)
-                    val delayDuration = activityIndicatorDelayMs.coerceAtLeast(0)
-                    if (delayDuration > 0) {
-                        delay(delayDuration.toLong())
-                    }
-                    if (uiState.isPerformingAction) {
-                        viewModel.setShowLoadingOverlay(true)
-                    }
-                } else {
-                    viewModel.setShowLoadingOverlay(false)
                 }
             }
 
@@ -1227,7 +1053,7 @@ class SearchActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(searchBarPosition) {
+            LaunchedEffect(appearance.searchBarPosition) {
                 focusRequester.requestFocus()
             }
         }
@@ -1259,7 +1085,6 @@ class SearchActivity : ComponentActivity() {
         entry: AliasEntry,
         query: String,
         webSearchSettings: WebSearchSettings,
-        appSearchSettings: AppSearchSettings,
     ): ProviderResult? {
         return when (val target = entry.target) {
             is WebSearchAliasTarget -> {
@@ -1378,6 +1203,297 @@ private data class PendingAction(
     val block: suspend () -> Unit,
     val keepOverlayUntilExit: Boolean,
 )
+
+@Composable
+private fun SearchBackgroundLayer(
+    animatedFraction: () -> Float,
+    animatedOpacity: () -> Float,
+    snowEffectActive: Boolean,
+    snowSimulationState: SnowSimulationState,
+    animationsEnabled: Boolean,
+    loadSantaSprite: Boolean,
+) {
+    val tintedPrimaryBackground =
+        if (LocalIsPureBlack.current) {
+            androidx.compose.ui.graphics.Color.Black
+        } else {
+            lerp(
+                start = MaterialTheme.colorScheme.surfaceBright,
+                stop = MaterialTheme.colorScheme.primaryContainer,
+                fraction = 0.65f,
+            )
+        }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawBehind {
+                val center = this.center
+                val featherWidthPx = 80.dp.toPx()
+                val maxRadius = (kotlin.math.hypot(size.width, size.height) / 2f) + featherWidthPx
+                val currentRadius = maxRadius * animatedFraction()
+                val color = tintedPrimaryBackground.copy(alpha = animatedOpacity().coerceIn(0f, 1f))
+                if (currentRadius > 0f) {
+                    val startFadeRatio = ((currentRadius - featherWidthPx) / currentRadius).coerceIn(0f, 1f)
+                    val brush =
+                        Brush.radialGradient(
+                            0f to color,
+                            startFadeRatio to color,
+                            1f to color.copy(alpha = 0f),
+                            center = center,
+                            radius = currentRadius,
+                        )
+                    drawCircle(
+                        brush = brush,
+                        radius = currentRadius,
+                        center = center,
+                    )
+                }
+            },
+    )
+
+    if (snowEffectActive) {
+        SnowfallBackgroundOverlay(
+            state = snowSimulationState,
+            enabled = true,
+            animate = animationsEnabled,
+            isDarkTheme = LocalIsDarkTheme.current,
+            loadSantaSprite = loadSantaSprite,
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = animatedFraction()
+                    },
+        )
+    }
+}
+
+@Composable
+private fun SearchBarHost(
+    viewModel: SearchViewModel,
+    focusRequester: FocusRequester,
+    settingsIconPosition: SettingsIconPosition,
+    searchBarTransparency: Float,
+    searchBarBorderThickness: Float,
+    onSubmitSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenSystemSettings: () -> Unit,
+    snowState: SnowSimulationState?,
+    snowEnabled: Boolean,
+) {
+    val textState by viewModel.textState.collectAsState()
+    val triggerState by remember(viewModel) {
+        viewModel.uiState
+            .map { it.triggerState }
+            .distinctUntilChanged()
+    }.collectAsState(initial = null)
+
+    LaunchedEffect(triggerState?.trigger?.id, triggerState?.matchedToken) {
+        val activeTrigger = triggerState
+        if (activeTrigger != null && viewModel.textState.value.text != activeTrigger.payload) {
+            viewModel.onSearchChange(
+                TextFieldValue(
+                    text = activeTrigger.payload,
+                    selection = TextRange(activeTrigger.payload.length),
+                ),
+            )
+        }
+        focusRequester.requestFocus()
+    }
+
+    SearchBar(
+        textState = textState,
+        onSearchChange = viewModel::onSearchChange,
+        triggerState = triggerState,
+        onDismissTrigger = viewModel::dismissTrigger,
+        focusRequester = focusRequester,
+        settingsIconPosition = settingsIconPosition,
+        searchBarTransparency = searchBarTransparency,
+        searchBarBorderThickness = searchBarBorderThickness,
+        onSubmitSearch = onSubmitSearch,
+        onOpenSettings = onOpenSettings,
+        onOpenSystemSettings = onOpenSystemSettings,
+        snowState = snowState,
+        snowEnabled = snowEnabled,
+    )
+}
+
+@Composable
+private fun SearchResultsHost(
+    viewModel: SearchViewModel,
+    webSearchSettings: WebSearchSettings,
+    buildAliasResult: (AliasEntry, String, WebSearchSettings) -> ProviderResult?,
+    onItemClick: (ProviderResult) -> Boolean,
+    sanitizeAliasSuggestion: (String) -> String,
+    appearance: AppearanceUiState,
+    reverseOrder: Boolean,
+    verticalArrangement: Arrangement.Vertical,
+) {
+    val slice by remember(viewModel) {
+        viewModel.uiState
+            .map {
+                SearchResultsSlice(
+                    providerResults = it.providerResults,
+                    shouldShowResults = it.shouldShowResults,
+                    matchedAlias = it.matchedAlias,
+                )
+            }.distinctUntilChanged()
+    }.collectAsState(initial = SearchResultsSlice(emptyList(), false, null))
+
+    val displayedResults =
+        remember(slice.providerResults, slice.matchedAlias, webSearchSettings) {
+            val aliasResult =
+                slice.matchedAlias?.let { (entry, normalizedText) ->
+                    buildAliasResult(entry, normalizedText, webSearchSettings)
+                }
+            if (aliasResult == null) {
+                slice.providerResults
+            } else {
+                buildList(slice.providerResults.size + 1) {
+                    add(aliasResult)
+                    addAll(slice.providerResults)
+                }
+            }
+        }
+
+    val stableOnItemClick: (ProviderResult) -> Unit =
+        remember(onItemClick) {
+            { result -> onItemClick(result) }
+        }
+    val stableOnItemLongPress: (ProviderResult) -> Unit =
+        remember(viewModel, sanitizeAliasSuggestion) {
+            onItemLongPress@{ result ->
+                val target = result.aliasTarget ?: return@onItemLongPress
+                val suggestion = sanitizeAliasSuggestion(result.title)
+                viewModel.showAliasDialog(
+                    AliasCreationCandidate(
+                        target = target,
+                        suggestion = suggestion,
+                        description = result.subtitle ?: result.title,
+                    ),
+                )
+            }
+        }
+
+    if (slice.shouldShowResults && displayedResults.isNotEmpty()) {
+        ItemsList(
+            modifier = Modifier.fillMaxSize(),
+            results = displayedResults,
+            onItemClick = stableOnItemClick,
+            onItemLongPress = stableOnItemLongPress,
+            translucentItems = appearance.translucentResultsEnabled,
+            verticalArrangement = verticalArrangement,
+            reverseOrder = reverseOrder,
+            showEnterBadge = appearance.showEnterBadge,
+            firstResultHighlightEnabled = appearance.firstResultHighlightEnabled,
+            firstResultHighlightMode = appearance.firstResultHighlightMode,
+            firstResultBorderThickness = appearance.firstResultBorderThickness,
+            animateFirstResultChanges = appearance.firstResultChangeAnimationEnabled,
+            animateFirstResultColorPulse = appearance.firstResultColorAnimationEnabled,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SearchDialogsHost(
+    viewModel: SearchViewModel,
+    activityIndicatorDelayMs: Int,
+    onFinish: () -> Unit,
+) {
+    val slice by remember(viewModel) {
+        viewModel.uiState
+            .map {
+                SearchDialogsSlice(
+                    aliasDialogCandidate = it.aliasDialogCandidate,
+                    aliasDialogValue = it.aliasDialogValue,
+                    aliasDialogError = it.aliasDialogError,
+                    contactActionData = it.contactActionData,
+                    isPerformingAction = it.isPerformingAction,
+                    showLoadingOverlay = it.showLoadingOverlay,
+                )
+            }.distinctUntilChanged()
+    }.collectAsState(
+        initial =
+            SearchDialogsSlice(
+                aliasDialogCandidate = null,
+                aliasDialogValue = "",
+                aliasDialogError = null,
+                contactActionData = null,
+                isPerformingAction = false,
+                showLoadingOverlay = false,
+            ),
+    )
+
+    LaunchedEffect(slice.isPerformingAction, activityIndicatorDelayMs) {
+        if (slice.isPerformingAction) {
+            viewModel.setShowLoadingOverlay(false)
+            val delayDuration = activityIndicatorDelayMs.coerceAtLeast(0)
+            if (delayDuration > 0) {
+                delay(delayDuration.toLong())
+            }
+            if (viewModel.uiState.value.isPerformingAction) {
+                viewModel.setShowLoadingOverlay(true)
+            }
+        } else {
+            viewModel.setShowLoadingOverlay(false)
+        }
+    }
+
+    if (slice.isPerformingAction) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { },
+        ) {
+            if (slice.showLoadingOverlay) {
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.Center)
+                            .background(
+                                color =
+                                    MaterialTheme.colorScheme
+                                        .surfaceColorAtElevation(6.dp)
+                                        .copy(alpha = 0.95f),
+                                shape = RoundedCornerShape(28.dp),
+                            ).padding(horizontal = 28.dp, vertical = 24.dp),
+                ) {
+                    LoadingIndicator(
+                        modifier = Modifier.size(48.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    slice.aliasDialogCandidate?.let { candidate ->
+        AliasCreationDialog(
+            candidate = candidate,
+            alias = slice.aliasDialogValue,
+            errorMessage = slice.aliasDialogError,
+            onAliasChange = { viewModel.onAliasDialogValueChange(it) },
+            onDismiss = { viewModel.dismissAliasDialog() },
+            onSave = { viewModel.confirmAliasCreation() },
+        )
+    }
+
+    slice.contactActionData?.let { contact ->
+        ContactActionSheet(
+            contact = contact,
+            onDismiss = { viewModel.dismissContactActionSheet() },
+            onActionComplete = {
+                viewModel.dismissContactActionSheet()
+                onFinish()
+            },
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

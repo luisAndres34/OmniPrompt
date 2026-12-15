@@ -187,20 +187,38 @@ fun AppIconItem(
         val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
         userManager.getSerialNumberForUser(Process.myUserHandle())
     }
-    val settingsRepo = remember(context) {
-        (context.applicationContext as com.mrndstvndv.search.SearchApplication).container.appSearchSettingsRepo
+    val container = remember(context) {
+        (context.applicationContext as com.mrndstvndv.search.SearchApplication).container
     }
-    val settings by settingsRepo.flow.collectAsState()
+    val settings by container.appSearchSettingsRepo.flow.collectAsState()
+    val cachedIcon =
+        remember(
+            app.packageName,
+            app.userSerialNumber,
+            settings.themedIconsEnabled,
+            settings.themeAllIcons,
+            settings.iconPackPackageName,
+            appIconBackgroundTransparency,
+        ) {
+            container.appListRepository.getCachedIcon(
+                packageName = app.packageName,
+                themedIconsEnabled = settings.themedIconsEnabled,
+                themeAllIcons = settings.themeAllIcons,
+                iconPackPackageName = settings.iconPackPackageName,
+                userSerialNumber = app.userSerialNumber,
+            )
+        }
 
     val icon by produceState<android.graphics.Bitmap?>(
-        initialValue = null,
+        initialValue = cachedIcon,
         app.packageName,
+        app.userSerialNumber,
         settings.themedIconsEnabled,
         settings.themeAllIcons,
         settings.iconPackPackageName,
         appIconBackgroundTransparency,
     ) {
-        value = app.iconLoader()
+        value = cachedIcon ?: app.iconLoader()
     }
 
     val iconLoaded = icon != null

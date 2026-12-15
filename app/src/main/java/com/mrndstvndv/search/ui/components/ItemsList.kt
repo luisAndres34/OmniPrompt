@@ -34,26 +34,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
-import com.mrndstvndv.search.SearchApplication
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -208,6 +207,7 @@ private fun primaryActionContainerColor(
 }
 
 private val primaryActionViewportBreathingRoom = 4.dp
+private val EdgeFadePaint = Paint()
 
 private fun Modifier.verticalEdgeFade(
     showTop: () -> Boolean,
@@ -233,7 +233,7 @@ private fun Modifier.verticalEdgeFade(
                 bottom = size.height,
             )
 
-        drawContext.canvas.saveLayer(layerBounds, Paint())
+        drawContext.canvas.saveLayer(layerBounds, EdgeFadePaint)
         drawContent()
 
         if (top) {
@@ -286,12 +286,6 @@ fun ItemsList(
 ) {
     if (results.isEmpty()) return
 
-    val context = LocalContext.current
-    val appSearchSettingsRepo = remember(context) {
-        (context.applicationContext as SearchApplication).container.appSearchSettingsRepo
-    }
-    val appSettings by appSearchSettingsRepo.flow.collectAsState()
-
     val listState = rememberLazyListState()
     val primaryActionResultId = results.firstOrNull()?.id
     val primaryActionCue = remember { Animatable(0f) }
@@ -327,22 +321,25 @@ fun ItemsList(
         primaryActionCue.animateTo(0f, animationSpec = cueSettleSpec)
     }
 
-    val fadeModifier = Modifier.verticalEdgeFade(
-        showTop = {
-            if (reverseOrder) listState.canScrollForward else listState.canScrollBackward
-        },
-        showBottom = {
-            if (!reverseOrder) {
-                listState.canScrollForward
-            } else {
-                val anchoredToPrimaryAction =
-                    listState.firstVisibleItemIndex == 0 &&
-                        listState.firstVisibleItemScrollOffset == 0
+    val fadeModifier =
+        remember(listState, reverseOrder) {
+            Modifier.verticalEdgeFade(
+                showTop = {
+                    if (reverseOrder) listState.canScrollForward else listState.canScrollBackward
+                },
+                showBottom = {
+                    if (!reverseOrder) {
+                        listState.canScrollForward
+                    } else {
+                        val anchoredToPrimaryAction =
+                            listState.firstVisibleItemIndex == 0 &&
+                                listState.firstVisibleItemScrollOffset == 0
 
-                listState.canScrollBackward && !anchoredToPrimaryAction
-            }
-        },
-    )
+                        listState.canScrollBackward && !anchoredToPrimaryAction
+                    }
+                },
+            )
+        }
     // LazyColumn clips on its scroll axis. Keep a tiny outer buffer so the
     // first-result cue grows into the viewport instead of into the clip edge.
     val primaryActionContentPadding =
@@ -357,6 +354,8 @@ fun ItemsList(
             reverseOrder -> PaddingValues(bottom = primaryActionContentPadding)
             else -> PaddingValues(top = primaryActionContentPadding)
         }
+
+    val readPrimaryActionCue: () -> Float = remember(primaryActionCue) { { primaryActionCue.value } }
 
     Box(modifier = modifier.then(fadeModifier)) {
         LazyColumn(
@@ -373,274 +372,326 @@ fun ItemsList(
             ) { index, item ->
                 val singleItem = results.size == 1
                 val isPrimaryActionItem = index == 0
-                val showPrimaryActionHighlight = firstResultHighlightEnabled && isPrimaryActionItem
                 val isVisualTopItem = if (reverseOrder) index == results.lastIndex else index == 0
                 val isVisualBottomItem = if (reverseOrder) index == 0 else index == results.lastIndex
+                val isPrimaryCueTarget = isPrimaryActionItem && item.id == primaryActionResultId
 
-                val primaryActionCueProgress =
-                    if (isPrimaryActionItem && item.id == primaryActionResultId) {
-                        primaryActionCue.value
-                    } else {
-                        0f
-                    }
-                val colorPulseProgress =
-                    if (animateFirstResultColorPulse && showPrimaryActionHighlight && item.id == primaryActionResultId) {
-                        primaryActionCue.value.coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                val itemTransformOrigin =
-                    when {
-                        singleItem -> TransformOrigin.Center
-                        isVisualBottomItem -> TransformOrigin(0.5f, 0f)
-                        isVisualTopItem -> TransformOrigin(0.5f, 1f)
-                        else -> TransformOrigin.Center
-                    }
+                ResultItemRow(
+                    item = item,
+                    singleItem = singleItem,
+                    isPrimaryActionItem = isPrimaryActionItem,
+                    isPrimaryCueTarget = isPrimaryCueTarget,
+                    isVisualTopItem = isVisualTopItem,
+                    isVisualBottomItem = isVisualBottomItem,
+                    translucentItems = translucentItems,
+                    showEnterBadge = showEnterBadge,
+                    firstResultHighlightEnabled = firstResultHighlightEnabled,
+                    firstResultHighlightMode = firstResultHighlightMode,
+                    firstResultBorderThickness = firstResultBorderThickness,
+                    animateFirstResultColorPulse = animateFirstResultColorPulse,
+                    primaryActionCueProgress = readPrimaryActionCue,
+                    onItemClick = onItemClick,
+                    onItemLongPress = onItemLongPress,
+                )
+            }
+        }
+    }
+}
 
-                // Edge corner ownership snaps from the current visual slot — no animation to trail.
-                val shape = remember(singleItem, isVisualTopItem, isVisualBottomItem) {
-                    val topStart = when { singleItem || isVisualTopItem -> 20.dp; else -> 5.dp }
-                    val topEnd = when { singleItem || isVisualTopItem -> 20.dp; else -> 5.dp }
-                    val bottomStart = when { singleItem || isVisualBottomItem -> 20.dp; else -> 5.dp }
-                    val bottomEnd = when { singleItem || isVisualBottomItem -> 20.dp; else -> 5.dp }
-                    RoundedCornerShape(topStart, topEnd, bottomEnd, bottomStart)
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ResultItemRow(
+    item: ProviderResult,
+    singleItem: Boolean,
+    isPrimaryActionItem: Boolean,
+    isPrimaryCueTarget: Boolean,
+    isVisualTopItem: Boolean,
+    isVisualBottomItem: Boolean,
+    translucentItems: Boolean,
+    showEnterBadge: Boolean,
+    firstResultHighlightEnabled: Boolean,
+    firstResultHighlightMode: FirstResultHighlightMode,
+    firstResultBorderThickness: Float,
+    animateFirstResultColorPulse: Boolean,
+    primaryActionCueProgress: () -> Float,
+    onItemClick: (ProviderResult) -> Unit,
+    onItemLongPress: ((ProviderResult) -> Unit)?,
+) {
+    val showPrimaryActionHighlight = firstResultHighlightEnabled && isPrimaryActionItem
+    val itemTransformOrigin =
+        when {
+            singleItem -> TransformOrigin.Center
+            isVisualBottomItem -> TransformOrigin(0.5f, 0f)
+            isVisualTopItem -> TransformOrigin(0.5f, 1f)
+            else -> TransformOrigin.Center
+        }
+
+    // Edge corner ownership snaps from the current visual slot — no animation to trail.
+    val shape =
+        remember(singleItem, isVisualTopItem, isVisualBottomItem) {
+            val topStart = if (singleItem || isVisualTopItem) 20.dp else 5.dp
+            val topEnd = if (singleItem || isVisualTopItem) 20.dp else 5.dp
+            val bottomStart = if (singleItem || isVisualBottomItem) 20.dp else 5.dp
+            val bottomEnd = if (singleItem || isVisualBottomItem) 20.dp else 5.dp
+            RoundedCornerShape(topStart, topEnd, bottomEnd, bottomStart)
+        }
+
+    val baseContainerColor =
+        if (translucentItems) {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+    val highlightedContainerColor =
+        if (showPrimaryActionHighlight) {
+            primaryActionContainerColor(
+                highlightMode = firstResultHighlightMode,
+                translucentItems = translucentItems,
+            )
+        } else {
+            baseContainerColor
+        }
+    val cueTargetContainerColor =
+        if (showPrimaryActionHighlight) {
+            if (translucentItems) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f)
+            } else {
+                lerp(
+                    highlightedContainerColor,
+                    MaterialTheme.colorScheme.primaryContainer,
+                    0.35f,
+                )
+            }
+        } else {
+            baseContainerColor
+        }
+    val baseBorderColor =
+        if (showPrimaryActionHighlight) {
+            MaterialTheme.colorScheme.primary.copy(
+                alpha = if (translucentItems) 0.5f else 0.22f,
+            )
+        } else {
+            Color.Transparent
+        }
+    val cueBorderColor =
+        if (showPrimaryActionHighlight) {
+            MaterialTheme.colorScheme.primary.copy(
+                alpha = if (translucentItems) 0.82f else 0.38f,
+            )
+        } else {
+            Color.Transparent
+        }
+    val pulseInDrawPhase = animateFirstResultColorPulse && showPrimaryActionHighlight && isPrimaryCueTarget
+    val border =
+        if (!pulseInDrawPhase && showPrimaryActionHighlight && firstResultBorderThickness > 0f) {
+            BorderStroke(firstResultBorderThickness.dp, baseBorderColor)
+        } else {
+            null
+        }
+    val tonalElevation =
+        when {
+            translucentItems -> 0.dp
+            showPrimaryActionHighlight -> 3.dp
+            else -> 1.dp
+        }
+    val isDarkTheme = LocalIsDarkTheme.current
+    val primaryTextColor = MaterialTheme.colorScheme.onSurface
+    val subtitleColor =
+        if (translucentItems) {
+            val alpha =
+                when {
+                    showPrimaryActionHighlight && isDarkTheme -> 0.9f
+                    showPrimaryActionHighlight -> 0.82f
+                    isDarkTheme -> 0.85f
+                    else -> 0.75f
                 }
+            primaryTextColor.copy(alpha = alpha)
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
 
-                val baseContainerColor =
-                    if (translucentItems) {
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
-                val highlightedContainerColor =
-                    if (showPrimaryActionHighlight) {
-                        primaryActionContainerColor(
-                            highlightMode = firstResultHighlightMode,
-                            translucentItems = translucentItems,
-                        )
-                    } else {
-                        baseContainerColor
-                    }
-                val cueTargetContainerColor =
-                    if (showPrimaryActionHighlight) {
-                        if (translucentItems) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f)
-                        } else {
-                            lerp(
-                                highlightedContainerColor,
-                                MaterialTheme.colorScheme.primaryContainer,
-                                0.35f,
-                            )
-                        }
-                    } else {
-                        baseContainerColor
-                    }
-                val containerColor =
-                    lerp(highlightedContainerColor, cueTargetContainerColor, colorPulseProgress)
-                val baseBorderColor =
-                    if (showPrimaryActionHighlight) {
-                        MaterialTheme.colorScheme.primary.copy(
-                            alpha = if (translucentItems) 0.5f else 0.22f,
-                        )
-                    } else {
-                        Color.Transparent
-                    }
-                val cueBorderColor =
-                    if (showPrimaryActionHighlight) {
-                        MaterialTheme.colorScheme.primary.copy(
-                            alpha = if (translucentItems) 0.82f else 0.38f,
-                        )
-                    } else {
-                        Color.Transparent
-                    }
-                val borderColor = lerp(baseBorderColor, cueBorderColor, colorPulseProgress)
-                // Keep the pop from scale, but don't pulse stroke width.
-                // The inner/top edge reads as a flashing seam when the first slot flips.
-                val border =
-                    if (showPrimaryActionHighlight && firstResultBorderThickness > 0f) {
-                        BorderStroke(firstResultBorderThickness.dp, borderColor)
-                    } else {
-                        null
-                    }
-                val tonalElevation =
-                    when {
-                        translucentItems -> 0.dp
-                        showPrimaryActionHighlight -> 3.dp
-                        else -> 1.dp
-                    }
-                val isDarkTheme = LocalIsDarkTheme.current
-                val primaryTextColor =
-                    if (translucentItems) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                val subtitleColor =
-                    if (translucentItems) {
-                        val alpha =
-                            when {
-                                showPrimaryActionHighlight && isDarkTheme -> 0.9f
-                                showPrimaryActionHighlight -> 0.82f
-                                isDarkTheme -> 0.85f
-                                else -> 0.75f
-                            }
-                        primaryTextColor.copy(alpha = alpha)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+    var iconBitmap by remember(item.id) { mutableStateOf(item.icon) }
+    if (item.icon != null && iconBitmap !== item.icon) {
+        iconBitmap = item.icon
+    }
+    LaunchedEffect(item.id, item.icon) {
+        if (iconBitmap == null) {
+            val bitmap = item.iconLoader?.invoke()
+            if (bitmap != null) iconBitmap = bitmap
+        }
+    }
 
-                var iconBitmap by remember(item.id) { mutableStateOf(item.icon) }
-                if (item.icon != null && iconBitmap !== item.icon) {
-                    iconBitmap = item.icon
+    val clickModifier =
+        if (onItemLongPress != null) {
+            Modifier.combinedClickable(
+                onClick = { onItemClick(item) },
+                onLongClick = { onItemLongPress(item) },
+            )
+        } else {
+            Modifier.clickable(
+                onClick = { onItemClick(item) },
+            )
+        }
+
+    val rowBackgroundPulseModifier =
+        if (pulseInDrawPhase) {
+            Modifier.drawBehind {
+                val progress = primaryActionCueProgress().coerceIn(0f, 1f)
+                if (progress > 0f) {
+                    drawRect(color = lerp(highlightedContainerColor, cueTargetContainerColor, progress))
                 }
-                LaunchedEffect(item.id, item.icon) {
-                    if (iconBitmap == null) {
-                        val bitmap = item.iconLoader?.invoke()
-                        if (bitmap != null) iconBitmap = bitmap
+            }
+        } else {
+            Modifier
+        }
+
+    val surfaceBorderPulseModifier =
+        if (pulseInDrawPhase && firstResultBorderThickness > 0f) {
+            Modifier.drawWithContent {
+                drawContent()
+                val progress = primaryActionCueProgress().coerceIn(0f, 1f)
+                val borderColor = lerp(baseBorderColor, cueBorderColor, progress)
+                val strokeWidthPx = firstResultBorderThickness.dp.toPx()
+                val outline = shape.createOutline(size, layoutDirection, this)
+                drawOutline(
+                    outline = outline,
+                    color = borderColor,
+                    style = Stroke(width = strokeWidthPx),
+                )
+            }
+        } else {
+            Modifier
+        }
+
+    Surface(
+        modifier =
+            Modifier
+                .zIndex(if (showPrimaryActionHighlight) 1f else 0f)
+                .graphicsLayer {
+                    transformOrigin = itemTransformOrigin
+                    if (isPrimaryCueTarget) {
+                        val progress = primaryActionCueProgress()
+                        scaleX = 1f + (progress * 0.008f)
+                        scaleY = 1f + (progress * 0.018f)
                     }
                 }
-
-                val handleItemClick: () -> Unit = { onItemClick(item) }
-                val clickModifier =
-                    if (onItemLongPress != null) {
-                        Modifier.combinedClickable(
-                            onClick = handleItemClick,
-                            onLongClick = { onItemLongPress(item) },
-                        )
-                    } else {
-                        Modifier.clickable(
-                            onClick = handleItemClick,
-                        )
-                    }
-
-                Surface(
-                    modifier =
-                        Modifier
-                            .zIndex(if (showPrimaryActionHighlight) 1f else 0f)
-                            .graphicsLayer {
-                                transformOrigin = itemTransformOrigin
-                                if (isPrimaryActionItem && item.id == primaryActionResultId) {
-                                    val progress = primaryActionCue.value
-                                    scaleX = 1f + (progress * 0.008f)
-                                    scaleY = 1f + (progress * 0.018f)
-                                }
-                            }
-                            .then(clickModifier),
-                    shape = shape,
-                    tonalElevation = tonalElevation,
-                    color = containerColor,
-                    border = border,
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(70.dp)
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                .then(surfaceBorderPulseModifier)
+                .then(clickModifier),
+        shape = shape,
+        tonalElevation = tonalElevation,
+        color = highlightedContainerColor,
+        border = border,
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(70.dp)
+                .then(rowBackgroundPulseModifier)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                iconBitmap != null -> {
+                    val painter =
+                        remember(
+                            iconBitmap,
+                        ) { BitmapPainter(iconBitmap!!.asImageBitmap()) }
+                    androidx.compose.foundation.Image(
+                        painter = painter,
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                item.vectorIcon != null -> {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(28.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = CircleShape,
+                                ),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        when {
-                            iconBitmap != null -> {
-                                val painter =
-                                    remember(
-                                        iconBitmap,
-                                    ) { BitmapPainter(iconBitmap!!.asImageBitmap()) }
-                                androidx.compose.foundation.Image(
-                                    painter = painter,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp),
-                                )
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            item.vectorIcon != null -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .background(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = CircleShape
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = item.vectorIcon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            item.defaultVectorIcon != null -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .background(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = CircleShape
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = item.defaultVectorIcon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            HighlightedText(
-                                text = item.title,
-                                matchedIndices = item.matchedTitleIndices,
-                                color = primaryTextColor,
-                                style =
-                                    MaterialTheme.typography.bodyLarge.copy(
-                                        fontWeight = if (showPrimaryActionHighlight) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                            )
-                            item.subtitle?.let { subtitle ->
-                                HighlightedText(
-                                    text = subtitle,
-                                    matchedIndices = item.matchedSubtitleIndices,
-                                    color = subtitleColor,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = item.vectorIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
+                item.defaultVectorIcon != null -> {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(28.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = CircleShape,
+                                ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = item.defaultVectorIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                HighlightedText(
+                    text = item.title,
+                    matchedIndices = item.matchedTitleIndices,
+                    color = primaryTextColor,
+                    style =
+                        MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = if (showPrimaryActionHighlight) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                )
+                item.subtitle?.let { subtitle ->
+                    HighlightedText(
+                        text = subtitle,
+                        matchedIndices = item.matchedSubtitleIndices,
+                        color = subtitleColor,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
 
-                        if ((showEnterBadge && isPrimaryActionItem) || item.isAlias) {
-                            Spacer(Modifier.width(12.dp))
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (item.isAlias) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Bookmark,
-                                        contentDescription =
-                                            stringResource(
-                                                R.string.alias_content_description,
-                                            ),
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                                    )
-                                }
+            if ((showEnterBadge && isPrimaryActionItem) || item.isAlias) {
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (item.isAlias) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmark,
+                            contentDescription =
+                                stringResource(
+                                    R.string.alias_content_description,
+                                ),
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                        )
+                    }
 
-                                if (showEnterBadge && isPrimaryActionItem) {
-                                    TopResultBadge(
-                                        cueProgress = {
-                                            if (isPrimaryActionItem && item.id == primaryActionResultId) {
-                                                primaryActionCue.value.coerceIn(0f, 1f)
-                                            } else {
-                                                0f
-                                            }
-                                        },
-                                    )
+                    if (showEnterBadge && isPrimaryActionItem) {
+                        TopResultBadge(
+                            cueProgress = {
+                                if (isPrimaryCueTarget) {
+                                    primaryActionCueProgress().coerceIn(0f, 1f)
+                                } else {
+                                    0f
                                 }
-                            }
-                        }
+                            },
+                        )
                     }
                 }
             }
