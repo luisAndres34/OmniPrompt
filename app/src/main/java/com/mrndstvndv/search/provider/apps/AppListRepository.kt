@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.os.UserHandle
 import android.os.UserManager
 import android.util.Log
+import android.util.LruCache
 import com.mrndstvndv.search.BuildConfig
 import com.mrndstvndv.search.SearchApplication
 import com.mrndstvndv.search.provider.apps.models.AppInfo
@@ -17,14 +18,21 @@ import com.mrndstvndv.search.util.loadAppIconBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppCatalog(
     val generation: Long,
@@ -44,7 +52,24 @@ class AppListRepository private constructor(
     private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
     private val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
     private val cacheMutex = Mutex()
-    private val iconCache = ConcurrentHashMap<String, Bitmap>()
+    private val diskCache = AppCatalogDiskCache(context)
+    private val renderedIconDiskCache = RenderedIconDiskCache(context)
+    private val launcherActivities = ConcurrentHashMap<AppKey, String>()
+    private val prewarmStarted = AtomicBoolean(false)
+    private val initializeStarted = AtomicBoolean(false)
+
+    private val iconCacheMaxKb =
+        ((Runtime.getRuntime().maxMemory() / 1024L).toInt() / 8)
+            .coerceIn(16 * 1024, 24 * 1024)
+
+    private val iconCache =
+        object : LruCache<String, Bitmap>(iconCacheMaxKb) {
+            override fun sizeOf(
+                key: String,
+                value: Bitmap,
+            ): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+
     private val _catalog = MutableStateFlow(AppCatalog.EMPTY)
     val catalog: StateFlow<AppCatalog> = _catalog
 
@@ -59,16 +84,27 @@ class AppListRepository private constructor(
 
     // ponytail: reads theme settings internally so iconLoader lambdas stay parameterless.
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    private val appContainer by lazy {
+        (context.applicationContext as SearchApplication).container
+    }
     private val settingsRepository by lazy {
-        (context.applicationContext as SearchApplication).container.appSearchSettingsRepo
+        appContainer.appSearchSettingsRepo
     }
     private val appearanceSettingsRepository by lazy {
-        (context.applicationContext as SearchApplication).container.settingsRepository
+        appContainer.settingsRepository
     }
     private var currentSettings: AppSearchSettings? = null
 
     @Volatile
     private var cachedColors: Triple<Int, Int, Int>? = null
+
+    private data class IconConfigSignature(
+        val suffix: String,
+        val hash: String,
+    )
+
+    @Volatile
+    private var currentIconConfigSignature: IconConfigSignature? = null
 
     private fun getCachedThemeColors(): Triple<Int, Int, Int> {
         val existing = cachedColors
@@ -79,17 +115,65 @@ class AppListRepository private constructor(
     private fun getIconBackgroundAlpha(): Float =
         appearanceSettingsRepository.appListIconBackgroundTransparency.value.coerceIn(0f, 1f)
 
+    private fun invalidateIconCaches(clearDisk: Boolean) {
+        cachedColors = null
+        currentIconConfigSignature = null
+        iconCache.evictAll()
+        if (clearDisk) {
+            scope.launch(Dispatchers.IO) {
+                renderedIconDiskCache.clearAll()
+            }
+        }
+    }
+
+    private fun computeIconConfigSignature(
+        themedIconsEnabled: Boolean,
+        themeAllIcons: Boolean,
+        iconPackPackageName: String,
+        colors: Triple<Int, Int, Int>,
+        backgroundAlpha: Float,
+    ): IconConfigSignature {
+        val suffix =
+            buildString {
+                append(":c=${colors.first}_${colors.third}")
+                append(":ba=$backgroundAlpha")
+                if (iconPackPackageName.isNotEmpty()) append(":pack=$iconPackPackageName")
+                if (themedIconsEnabled) {
+                    append(":themed")
+                    if (themeAllIcons) append(":all")
+                }
+            }
+        return IconConfigSignature(
+            suffix = suffix,
+            hash = Integer.toHexString(suffix.hashCode()),
+        )
+    }
+
+    private fun currentIconSignature(): IconConfigSignature {
+        val existing = currentIconConfigSignature
+        if (existing != null) return existing
+        val s = currentSettings ?: settingsRepository.value
+        val colors = getCachedThemeColors()
+        val backgroundAlpha = getIconBackgroundAlpha()
+        return computeIconConfigSignature(
+            themedIconsEnabled = s.themedIconsEnabled,
+            themeAllIcons = s.themeAllIcons,
+            iconPackPackageName = s.iconPackPackageName,
+            colors = colors,
+            backgroundAlpha = backgroundAlpha,
+        ).also { currentIconConfigSignature = it }
+    }
+
     @Suppress("OVERRIDE_DEPRECATION")
     private val componentCallbacks =
         object : ComponentCallbacks {
             override fun onConfigurationChanged(newConfig: Configuration) {
-                cachedColors = null
-                iconCache.clear()
+                invalidateIconCaches(clearDisk = false)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onLowMemory() {
-                iconCache.clear()
+                iconCache.evictAll()
             }
         }
 
@@ -163,10 +247,20 @@ class AppListRepository private constructor(
             var previous: com.mrndstvndv.search.provider.settings.ThemePreferences? = null
             appearanceSettingsRepository.themePreferences.collectLatest { prefs ->
                 if (previous != null && previous != prefs) {
-                    cachedColors = null
-                    iconCache.clear()
+                    invalidateIconCaches(clearDisk = true)
                 }
                 previous = prefs
+            }
+        }
+
+        // Background transparency also changes rendered adaptive/themed icons.
+        scope.launch {
+            var previousAlpha: Float? = null
+            appearanceSettingsRepository.appListIconBackgroundTransparency.collectLatest { alpha ->
+                if (previousAlpha != null && previousAlpha != alpha) {
+                    invalidateIconCaches(clearDisk = true)
+                }
+                previousAlpha = alpha
             }
         }
 
@@ -180,8 +274,7 @@ class AppListRepository private constructor(
                         prev.themeAllIcons != settings.themeAllIcons ||
                         prev.iconPackPackageName != settings.iconPackPackageName
                     ) {
-                        cachedColors = null
-                        iconCache.clear()
+                        invalidateIconCaches(clearDisk = true)
                     }
                     if (prev.includeWorkApps != settings.includeWorkApps) {
                         refresh()
@@ -204,11 +297,72 @@ class AppListRepository private constructor(
 
     suspend fun initialize() {
         val startNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
-        reloadAllApps(onlyIfUninitialized = true)
+        if (!initializeStarted.compareAndSet(false, true)) {
+            reloadAllApps(onlyIfUninitialized = true)
+            return
+        }
+
+        val includeWorkApps = settingsRepository.value.includeWorkApps
+        val diskSnapshot = withContext(Dispatchers.IO) { diskCache.read(includeWorkApps) }
+        if (diskSnapshot != null && diskSnapshot.apps.isNotEmpty()) {
+            cacheMutex.withLock {
+                if (appsByKey.isEmpty()) {
+                    val map = LinkedHashMap<AppKey, AppInfo>(diskSnapshot.apps.size * 2)
+                    diskSnapshot.apps.forEach { app ->
+                        map[AppKey(app.packageName, app.userSerialNumber)] = app
+                    }
+                    appsByKey = map
+                    diskSnapshot.launcherActivities.forEach { (pair, activity) ->
+                        launcherActivities[AppKey(pair.first, pair.second)] = activity
+                    }
+                    publishCatalogLocked()
+                }
+            }
+            if (BuildConfig.DEBUG) {
+                val diskMs = (System.nanoTime() - startNs) / 1_000_000.0
+                Log.d("SearchPerf", "AppListRepository.initialize() diskHit=${"%.2f".format(diskMs)}ms apps=${_catalog.value.apps.size}")
+            }
+        }
+
+        reloadAllApps(onlyIfUninitialized = true, forceWriteDiskCache = diskSnapshot == null)
+        scheduleIconPrewarm()
+
         if (BuildConfig.DEBUG) {
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-            Log.d("SearchPerf", "AppListRepository.initialize() took=${"%.2f".format(elapsedMs)}ms apps=${_catalog.value.apps.size}")
+            Log.d("SearchPerf", "AppListRepository.initialize() total=${"%.2f".format(elapsedMs)}ms apps=${_catalog.value.apps.size}")
         }
+    }
+
+    /** Synchronous RAM icon lookup using current theme settings. Zero allocations on hit. */
+    fun getCachedIcon(
+        packageName: String,
+        userSerialNumber: Long = 0L,
+    ): Bitmap? {
+        val signature = currentIconSignature()
+        val cacheKey = "$packageName:$userSerialNumber${signature.suffix}"
+        return iconCache.get(cacheKey)
+    }
+
+    /** Synchronous RAM icon lookup with explicit theme settings. */
+    fun getCachedIcon(
+        packageName: String,
+        themedIconsEnabled: Boolean,
+        themeAllIcons: Boolean,
+        iconPackPackageName: String,
+        userSerialNumber: Long = 0L,
+    ): Bitmap? {
+        val colors = getCachedThemeColors()
+        val backgroundAlpha = getIconBackgroundAlpha()
+        val signature =
+            computeIconConfigSignature(
+                themedIconsEnabled = themedIconsEnabled,
+                themeAllIcons = themeAllIcons,
+                iconPackPackageName = iconPackPackageName,
+                colors = colors,
+                backgroundAlpha = backgroundAlpha,
+            )
+        val cacheKey = "$packageName:$userSerialNumber${signature.suffix}"
+        return iconCache.get(cacheKey)
     }
 
     /** Loads icon for the given package using current theme settings. */
@@ -217,30 +371,13 @@ class AppListRepository private constructor(
         userSerialNumber: Long = 0L,
     ): Bitmap? {
         val s = currentSettings ?: settingsRepository.value
-        val colors = getCachedThemeColors()
-        val backgroundAlpha = getIconBackgroundAlpha()
-        val cacheKey =
-            buildString {
-                append(packageName)
-                append(":")
-                append(userSerialNumber)
-                append(":c=${colors.first}_${colors.third}")
-                append(":ba=$backgroundAlpha")
-                if (s.iconPackPackageName.isNotEmpty()) append(":pack=${s.iconPackPackageName}")
-                if (s.themedIconsEnabled) {
-                    append(":themed")
-                    if (s.themeAllIcons) append(":all")
-                }
-            }
-
-        val cached = iconCache[cacheKey]
-        if (cached != null) return cached
-
-        val icon = getIcon(packageName, s.themedIconsEnabled, s.themeAllIcons, s.iconPackPackageName, userSerialNumber)
-        if (icon != null) {
-            iconCache[cacheKey] = icon
-        }
-        return icon
+        return getIcon(
+            packageName = packageName,
+            themedIconsEnabled = s.themedIconsEnabled,
+            themeAllIcons = s.themeAllIcons,
+            iconPackPackageName = s.iconPackPackageName,
+            userSerialNumber = userSerialNumber,
+        )
     }
 
     /** Loads icon with explicit theme settings. Used by composables that need to key on settings. */
@@ -254,82 +391,148 @@ class AppListRepository private constructor(
         // ponytail: composite cache key so toggling themes doesn't serve stale icons.
         val colors = getCachedThemeColors()
         val backgroundAlpha = getIconBackgroundAlpha()
-        val cacheKey =
-            buildString {
-                append(packageName)
-                append(":")
-                append(userSerialNumber)
-                append(":c=${colors.first}_${colors.third}")
-                append(":ba=$backgroundAlpha")
-                if (iconPackPackageName.isNotEmpty()) append(":pack=$iconPackPackageName")
-                if (themedIconsEnabled) {
-                    append(":themed")
-                    if (themeAllIcons) append(":all")
-                }
-            }
+        val signature =
+            computeIconConfigSignature(
+                themedIconsEnabled = themedIconsEnabled,
+                themeAllIcons = themeAllIcons,
+                iconPackPackageName = iconPackPackageName,
+                colors = colors,
+                backgroundAlpha = backgroundAlpha,
+            )
+        val cacheKey = "$packageName:$userSerialNumber${signature.suffix}"
 
-        val cached = iconCache[cacheKey]
-        if (cached != null) return cached
+        iconCache.get(cacheKey)?.let { return it }
 
         val icon =
             withContext(Dispatchers.IO) {
-                loadAppIconBitmap(
-                    context, packageName, iconSize,
-                    themedIconsEnabled, themeAllIcons, iconPackPackageName,
-                    userSerialNumber,
-                    backgroundAlpha = backgroundAlpha,
-                )
+                renderedIconDiskCache.read(packageName, userSerialNumber, signature.hash)?.let {
+                    return@withContext it
+                }
+                val rendered =
+                    loadAppIconBitmap(
+                        context = context,
+                        packageName = packageName,
+                        iconSize = iconSize,
+                        themedIconsEnabled = themedIconsEnabled,
+                        themeAllIcons = themeAllIcons,
+                        iconPackPackageName = iconPackPackageName,
+                        userSerialNumber = userSerialNumber,
+                        backgroundAlpha = backgroundAlpha,
+                        knownLauncherActivity = launcherActivities[AppKey(packageName, userSerialNumber)],
+                        cachedThemeColors = colors,
+                    )
+                if (rendered != null) {
+                    renderedIconDiskCache.write(packageName, userSerialNumber, signature.hash, rendered)
+                }
+                rendered
             }
 
         if (icon != null) {
-            iconCache[cacheKey] = icon
+            iconCache.put(cacheKey, icon)
         }
         return icon
     }
 
     suspend fun refresh() {
-        iconCache.clear()
-        reloadAllApps()
+        invalidateIconCaches(clearDisk = false)
+        reloadAllApps(forceWriteDiskCache = true)
     }
 
-    private suspend fun reloadAllApps(onlyIfUninitialized: Boolean = false) {
+    private fun scheduleIconPrewarm() {
+        if (!prewarmStarted.compareAndSet(false, true)) return
+        appContainer.applicationScope.launch(Dispatchers.IO) {
+            val semaphore = Semaphore(2)
+            val targets = linkedSetOf<Pair<String, Long>>()
+
+            val mySerial = userManager.getSerialNumberForUser(android.os.Process.myUserHandle())
+            settingsRepository.value.pinnedApps.forEach { pkg ->
+                targets.add(pkg to mySerial)
+            }
+
+            runCatching {
+                appContainer.recentAppsRepository.getRecentApps(limit = 10).firstOrNull().orEmpty()
+            }.getOrDefault(emptyList()).forEach { recent ->
+                targets.add(recent.packageName to recent.userSerialNumber)
+            }
+
+            appContainer.rankingRepository.getTopResultIdsByPrefix("app-list:", 30).forEach { resultId ->
+                val withoutPrefix = resultId.removePrefix("app-list:")
+                val sep = withoutPrefix.lastIndexOf(':')
+                if (sep > 0) {
+                    val pkg = withoutPrefix.substring(0, sep)
+                    val serial = withoutPrefix.substring(sep + 1).toLongOrNull() ?: 0L
+                    targets.add(pkg to serial)
+                }
+            }
+
+            coroutineScope {
+                targets.map { (pkg, serial) ->
+                    async {
+                        if (getCachedIcon(pkg, serial) == null) {
+                            semaphore.withPermit {
+                                getIcon(pkg, serial)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    private suspend fun reloadAllApps(
+        onlyIfUninitialized: Boolean = false,
+        forceWriteDiskCache: Boolean = false,
+    ) {
         cacheMutex.withLock {
             if (onlyIfUninitialized && isInitialized) return
 
             val includeWorkApps = settingsRepository.value.includeWorkApps
-            val apps =
+            val (apps, discoveredActivities) =
                 withContext(Dispatchers.IO) {
-                    userManager.userProfiles
-                        .filter { user -> includeWorkApps || !isWorkProfile(user) }
-                        .flatMap { user ->
-                            val serialNumber = userManager.getSerialNumberForUser(user)
-                            launcherApps.getActivityList(null, user).mapNotNull { activityInfo ->
-                                val packageName = activityInfo.componentName.packageName
-                                val label =
-                                    activityInfo.label
-                                        ?.toString()
-                                        ?.takeIf { it.isNotBlank() }
-                                        ?: return@mapNotNull null
-                                AppInfo(packageName, label, serialNumber)
-                            }
-                        }.distinctBy { "${it.packageName}:${it.userSerialNumber}" }
-                        .sortedBy { it.label.lowercase() }
+                    val activityMap = HashMap<AppKey, String>()
+                    val resolvedApps =
+                        userManager.userProfiles
+                            .filter { user -> includeWorkApps || !isWorkProfile(user) }
+                            .flatMap { user ->
+                                val serialNumber = userManager.getSerialNumberForUser(user)
+                                launcherApps.getActivityList(null, user).mapNotNull { activityInfo ->
+                                    val packageName = activityInfo.componentName.packageName
+                                    val label =
+                                        activityInfo.label
+                                            ?.toString()
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: return@mapNotNull null
+                                    activityMap.putIfAbsent(
+                                        AppKey(packageName, serialNumber),
+                                        activityInfo.componentName.className,
+                                    )
+                                    AppInfo(packageName, label, serialNumber)
+                                }
+                            }.distinctBy { "${it.packageName}:${it.userSerialNumber}" }
+                            .sortedBy { it.labelLower }
+                    resolvedApps to activityMap
                 }
             val newMap =
-                apps.associateBy {
+                apps.associateByTo(LinkedHashMap(apps.size * 2)) {
                     AppKey(
                         packageName = it.packageName,
                         userSerialNumber = it.userSerialNumber,
                     )
                 }
 
+            launcherActivities.clear()
+            launcherActivities.putAll(discoveredActivities)
             isInitialized = true
             if (appsByKey == newMap) {
+                if (forceWriteDiskCache) {
+                    persistDiskCacheAsync(includeWorkApps, _catalog.value.apps)
+                }
                 return
             }
 
-            appsByKey = newMap.toMutableMap()
+            appsByKey = newMap
             publishCatalogLocked()
+            persistDiskCacheAsync(includeWorkApps, _catalog.value.apps)
         }
     }
 
@@ -345,17 +548,21 @@ class AppListRepository private constructor(
                     val userSerialNumber = userManager.getSerialNumberForUser(user)
                     if (userSerialNumber < 0) return@withContext null
                     resolveAppInfoForUserPackage(packageName, user, userSerialNumber)
-                        .let { userSerialNumber to it }
+                        .let { Triple(userSerialNumber, it?.first, it?.second) }
                 }
                     ?: return
-            val (userSerialNumber, appInfo) = update
+            val (userSerialNumber, appInfo, activityClassName) = update
             val key = AppKey(packageName, userSerialNumber)
             val previous = appsByKey[key]
 
             val changed =
                 if (appInfo == null) {
+                    launcherActivities.remove(key)
                     appsByKey.remove(key) != null
                 } else {
+                    if (activityClassName != null) {
+                        launcherActivities[key] = activityClassName
+                    }
                     if (previous != appInfo) {
                         appsByKey[key] = appInfo
                         true
@@ -367,6 +574,7 @@ class AppListRepository private constructor(
             if (!changed && !forceRefresh) return
             evictIconCacheForPackage(packageName)
             publishCatalogLocked()
+            persistDiskCacheAsync(settingsRepository.value.includeWorkApps, _catalog.value.apps)
         }
     }
 
@@ -391,22 +599,31 @@ class AppListRepository private constructor(
                     ?: return
             val (userSerialNumber, updates) = resolved
             var changed = false
-            updates.forEach { (packageName, appInfo) ->
+            updates.forEach { (packageName, pair) ->
                 val key = AppKey(packageName, userSerialNumber)
                 val previous = appsByKey[key]
+                val appInfo = pair?.first
+                val activityClassName = pair?.second
                 if (appInfo == null) {
+                    launcherActivities.remove(key)
                     if (appsByKey.remove(key) != null) {
                         changed = true
                     }
-                } else if (previous != appInfo) {
-                    appsByKey[key] = appInfo
-                    changed = true
+                } else {
+                    if (activityClassName != null) {
+                        launcherActivities[key] = activityClassName
+                    }
+                    if (previous != appInfo) {
+                        appsByKey[key] = appInfo
+                        changed = true
+                    }
                 }
             }
 
             if (!changed && !forceRefresh) return
             packageNames.forEach { evictIconCacheForPackage(it) }
             publishCatalogLocked()
+            persistDiskCacheAsync(settingsRepository.value.includeWorkApps, _catalog.value.apps)
         }
     }
 
@@ -418,10 +635,13 @@ class AppListRepository private constructor(
             val userSerialNumber =
                 withContext(Dispatchers.IO) { userManager.getSerialNumberForUser(user) }
             if (userSerialNumber < 0) return
-            val removed = appsByKey.remove(AppKey(packageName, userSerialNumber)) != null
+            val key = AppKey(packageName, userSerialNumber)
+            launcherActivities.remove(key)
+            val removed = appsByKey.remove(key) != null
             if (!removed) return
             evictIconCacheForPackage(packageName)
             publishCatalogLocked()
+            persistDiskCacheAsync(settingsRepository.value.includeWorkApps, _catalog.value.apps)
         }
     }
 
@@ -436,7 +656,9 @@ class AppListRepository private constructor(
             if (userSerialNumber < 0) return
             var changed = false
             packageNames.forEach { packageName ->
-                val removed = appsByKey.remove(AppKey(packageName, userSerialNumber)) != null
+                val key = AppKey(packageName, userSerialNumber)
+                launcherActivities.remove(key)
+                val removed = appsByKey.remove(key) != null
                 if (removed) {
                     changed = true
                     evictIconCacheForPackage(packageName)
@@ -445,6 +667,7 @@ class AppListRepository private constructor(
 
             if (!changed) return
             publishCatalogLocked()
+            persistDiskCacheAsync(settingsRepository.value.includeWorkApps, _catalog.value.apps)
         }
     }
 
@@ -469,14 +692,15 @@ class AppListRepository private constructor(
         packageName: String,
         user: UserHandle,
         userSerialNumber: Long,
-    ): AppInfo? {
+    ): Pair<AppInfo, String>? {
         val activityInfo =
             launcherApps.getActivityList(packageName, user).firstOrNull { activity ->
                 activity.label?.toString()?.isNotBlank() == true
             } ?: return null
 
         val label = activityInfo.label.toString().takeIf { it.isNotBlank() } ?: return null
-        return AppInfo(packageName = packageName, label = label, userSerialNumber = userSerialNumber)
+        return AppInfo(packageName = packageName, label = label, userSerialNumber = userSerialNumber) to
+            activityInfo.componentName.className
     }
 
     private fun publishCatalogLocked() {
@@ -495,9 +719,33 @@ class AppListRepository private constructor(
             )
     }
 
+    private fun persistDiskCacheAsync(
+        includeWorkApps: Boolean,
+        appsSnapshot: List<AppInfo>,
+    ) {
+        val activitySnapshot = HashMap<Pair<String, Long>, String>(launcherActivities.size)
+        launcherActivities.forEach { (key, className) ->
+            activitySnapshot[key.packageName to key.userSerialNumber] = className
+        }
+        scope.launch(Dispatchers.IO) {
+            diskCache.write(
+                includeWorkApps = includeWorkApps,
+                apps = appsSnapshot,
+                launcherActivities = activitySnapshot,
+            )
+        }
+    }
+
     private fun evictIconCacheForPackage(packageName: String) {
         val prefix = "$packageName:"
-        iconCache.keys.removeIf { key -> key.startsWith(prefix) }
+        iconCache.snapshot().keys.forEach { key ->
+            if (key.startsWith(prefix)) {
+                iconCache.remove(key)
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            renderedIconDiskCache.evictPackage(packageName)
+        }
     }
 
     private fun isUserIncluded(user: UserHandle): Boolean {

@@ -1317,27 +1317,30 @@ class SearchActivity : ComponentActivity() {
                         }
                     }
                 }
+                val appListRepo = (application as SearchApplication).container.appListRepository
+                val cachedAppIcon = appListRepo.getCachedIcon(target.packageName, target.userSerialNumber)
                 ProviderResult(
                     id = "alias:app:${entry.alias}",
                     title = target.label,
                     subtitle = getString(R.string.alias_app_subtitle, entry.alias),
+                    icon = cachedAppIcon,
                     providerId = target.providerId,
                     onSelect = action,
                     aliasTarget = target,
                     isAlias = true,
                     keepOverlayUntilExit = true,
-                    // Load app icon from PackageManager with profile badging and theming/icon pack support
-                    iconLoader = {
-                        loadAppIconBitmap(
-                            context = this@SearchActivity,
-                            packageName = target.packageName,
-                            iconSize = defaultAppIconSize,
-                            themedIconsEnabled = appSearchSettings.themedIconsEnabled,
-                            themeAllIcons = appSearchSettings.themeAllIcons,
-                            iconPackPackageName = appSearchSettings.iconPackPackageName,
-                            userSerialNumber = target.userSerialNumber,
-                        )
-                    },
+                    // Load app icon from AppListRepository (RAM + disk cache + theming/icon pack support)
+                    iconLoader =
+                        if (cachedAppIcon != null) {
+                            null
+                        } else {
+                            {
+                                appListRepo.getIcon(
+                                    packageName = target.packageName,
+                                    userSerialNumber = target.userSerialNumber,
+                                )
+                            }
+                        },
                 )
             }
 
