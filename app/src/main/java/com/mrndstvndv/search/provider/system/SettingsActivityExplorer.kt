@@ -7,13 +7,17 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.provider.Settings
+import com.mrndstvndv.search.util.FuzzyMatcher
 
 /** A settings screen discovered by scanning the settings app's manifest. */
 data class DiscoveredActivity(
     val componentName: ComponentName,
     val hasOwnLabel: Boolean,
     val label: String,
-)
+) {
+    val labelLower: String = label.lowercase()
+    val labelMask: Long = FuzzyMatcher.computeCharMask(labelLower)
+}
 
 enum class SettingsExclusionReason {
     /** No android:label on the activity itself, and no hardcoded action resolves to it. */

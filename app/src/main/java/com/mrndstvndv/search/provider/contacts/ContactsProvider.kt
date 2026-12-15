@@ -9,10 +9,14 @@ import com.mrndstvndv.search.provider.ProviderRankingRepository
 import com.mrndstvndv.search.provider.model.ProviderResult
 import com.mrndstvndv.search.provider.model.Query
 import com.mrndstvndv.search.provider.settings.ContactsSettings
-import com.mrndstvndv.search.provider.settings.SettingsRepository
 import com.mrndstvndv.search.provider.settings.ProviderSettingsRepository
+import com.mrndstvndv.search.provider.settings.SettingsRepository
 import com.mrndstvndv.search.util.FuzzyMatcher
 import com.mrndstvndv.search.util.TypoFallbackMatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Provider for searching device contacts.
@@ -23,11 +27,39 @@ class ContactsProvider(
     private val settingsRepository: ProviderSettingsRepository<ContactsSettings>,
     private val contactsRepository: ContactsRepository,
     private val rankingRepository: ProviderRankingRepository,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : Provider {
     override val id: String = "contacts"
     override val displayName: String = context.getString(R.string.provider_contacts)
     override val isInMemoryFast: Boolean
         get() = contactsRepository.isLoaded
+
+    private data class ContactQueryCacheState(
+        val generation: Long,
+        val includePhoneNumbers: Boolean,
+        val queryLower: String,
+        val matchedContacts: List<ContactEntry>,
+    )
+
+    private val queryCacheLock = Any()
+    private var queryCache: ContactQueryCacheState? = null
+
+    override fun initialize() {
+        val isEnabled = globalSettingsRepository.enabledProviders.value[id] ?: false
+        if (!isEnabled || !contactsRepository.hasContactsPermission()) return
+
+        contactsRepository.registerContactsObserver()
+        scope.launch(Dispatchers.IO) {
+            contactsRepository.loadContacts()
+            if (settingsRepository.value.showSimNumbers && contactsRepository.hasPhoneStatePermission()) {
+                contactsRepository.getSimNumbers()
+            }
+        }
+    }
+
+    override fun dispose() {
+        contactsRepository.unregisterContactsObserver()
+    }
 
     private fun buildSimNumberTitle(displayName: String): String =
         context.getString(R.string.contacts_my_number, displayName)
@@ -41,11 +73,16 @@ class ContactsProvider(
 
     override suspend fun query(query: Query): List<ProviderResult> {
         val normalized = query.trimmedText
+        if (normalized.isBlank()) return emptyList()
+        val queryLower = normalized.lowercase()
+        val queryMask = FuzzyMatcher.computeQueryMask(queryLower)
+
         val settings = settingsRepository.value
         val includePhoneNumbers = settings.includePhoneNumbers
 
         val contacts = contactsRepository.loadContacts()
         if (contacts.isEmpty()) return emptyList()
+        val generation = contactsRepository.catalogGeneration
 
         val results = mutableListOf<ScoredContact>()
 
@@ -55,88 +92,103 @@ class ContactsProvider(
             for (sim in simNumbers) {
                 // Use full title for matching so "my number" matches all SIMs
                 val fullTitle = buildSimNumberTitle(sim.displayName)
-                val match =
-                    if (normalized.isBlank()) {
+                val fullTitleLower = fullTitle.lowercase()
+                val nameMatch = FuzzyMatcher.match(queryLower, fullTitle, fullTitleLower)
+                val numberMatch = FuzzyMatcher.match(queryLower, sim.number, sim.numberLower)
+
+                val bestMatch =
+                    listOfNotNull(
+                        nameMatch,
+                        numberMatch,
+                    ).maxByOrNull { it.score }
+                if (bestMatch != null) {
+                    val isNameMatch = nameMatch != null && nameMatch.score >= (numberMatch?.score ?: 0)
+                    results.add(
                         ScoredContact(
                             contact = null,
                             simNumber = sim,
-                            score = 0,
-                            matchedTitleIndices = emptyList(),
-                            matchedSubtitleIndices = emptyList(),
-                        )
-                    } else {
-                        val nameMatch = FuzzyMatcher.match(normalized, fullTitle)
-                        val numberMatch = FuzzyMatcher.match(normalized, sim.number)
-
-                        val bestMatch =
-                            listOfNotNull(
-                                nameMatch,
-                                numberMatch,
-                            ).maxByOrNull { it.score }
-                        if (bestMatch != null) {
-                            val isNameMatch = nameMatch != null && nameMatch.score >= (numberMatch?.score ?: 0)
-                            ScoredContact(
-                                contact = null,
-                                simNumber = sim,
-                                score = bestMatch.score,
-                                matchedTitleIndices = if (isNameMatch) nameMatch?.matchedIndices ?: emptyList() else emptyList(),
-                                matchedSubtitleIndices = if (!isNameMatch) numberMatch?.matchedIndices ?: emptyList() else emptyList(),
-                            )
-                        } else {
-                            null
-                        }
-                    }
-                if (match != null) results.add(match)
+                            score = bestMatch.score,
+                            matchedTitleIndices = if (isNameMatch) nameMatch.matchedIndices else emptyList(),
+                            matchedSubtitleIndices = if (!isNameMatch) numberMatch?.matchedIndices ?: emptyList() else emptyList(),
+                        ),
+                    )
+                }
             }
         }
 
+        // Incremental query narrowing over contacts
+        val previousCache = synchronized(queryCacheLock) { queryCache }
+        val canNarrow =
+            previousCache != null &&
+                previousCache.generation == generation &&
+                previousCache.includePhoneNumbers == includePhoneNumbers &&
+                queryLower.startsWith(previousCache.queryLower) &&
+                queryLower.length > previousCache.queryLower.length
+        val candidates = if (canNarrow) previousCache!!.matchedContacts else contacts
+
+        val matchedContacts = ArrayList<ContactEntry>(minOf(candidates.size, 64))
+
         // Search contacts
-        for (contact in contacts) {
-            val match =
-                if (normalized.isBlank()) {
-                    // Return all contacts with zero score when query is empty
+        for (i in 0 until candidates.size) {
+            val contact = candidates[i]
+
+            // Fuzzy match on name
+            val nameMatch =
+                if ((contact.displayNameMask and queryMask) == queryMask) {
+                    FuzzyMatcher.match(queryLower, contact.displayName, contact.displayNameLower)
+                } else {
+                    null
+                }
+
+            // Optionally fuzzy match on phone numbers
+            val phoneMatch =
+                if (includePhoneNumbers && contact.phoneNumbers.isNotEmpty()) {
+                    var bestPhoneMatch: com.mrndstvndv.search.util.FuzzyMatchResult? = null
+                    for (j in 0 until contact.phoneNumbers.size) {
+                        val phone = contact.phoneNumbers[j]
+                        if ((phone.numberMask and queryMask) != queryMask) continue
+                        val m = FuzzyMatcher.match(queryLower, phone.number, phone.numberLower) ?: continue
+                        if (bestPhoneMatch == null || m.score > bestPhoneMatch.score) {
+                            bestPhoneMatch = m
+                        }
+                    }
+                    bestPhoneMatch
+                } else {
+                    null
+                }
+
+            // Calculate the best match
+            val bestMatch =
+                when {
+                    nameMatch == null -> phoneMatch
+                    phoneMatch == null -> nameMatch
+                    nameMatch.score >= phoneMatch.score -> nameMatch
+                    else -> phoneMatch
+                }
+
+            if (bestMatch != null) {
+                matchedContacts.add(contact)
+                val isNameMatch = nameMatch != null && nameMatch.score >= (phoneMatch?.score ?: 0)
+                results.add(
                     ScoredContact(
                         contact = contact,
                         simNumber = null,
-                        score = 0,
-                        matchedTitleIndices = emptyList(),
-                        matchedSubtitleIndices = emptyList(),
-                    )
-                } else {
-                    // Fuzzy match on name
-                    val nameMatch = FuzzyMatcher.match(normalized, contact.displayName)
+                        score = bestMatch.score,
+                        matchedTitleIndices = if (isNameMatch) nameMatch.matchedIndices else emptyList(),
+                        matchedSubtitleIndices = if (!isNameMatch) phoneMatch?.matchedIndices ?: emptyList() else emptyList(),
+                    ),
+                )
+            }
+        }
 
-                    // Optionally fuzzy match on phone numbers
-                    val phoneMatch =
-                        if (includePhoneNumbers && contact.phoneNumbers.isNotEmpty()) {
-                            contact.phoneNumbers
-                                .mapNotNull {
-                                        phone ->
-                                    FuzzyMatcher.match(normalized, phone.number)
-                                }
-                                .maxByOrNull { it.score }
-                        } else {
-                            null
-                        }
-
-                    // Calculate the best match
-                    val bestMatch = listOfNotNull(nameMatch, phoneMatch).maxByOrNull { it.score }
-
-                    if (bestMatch != null) {
-                        val isNameMatch = nameMatch != null && nameMatch.score >= (phoneMatch?.score ?: 0)
-                        ScoredContact(
-                            contact = contact,
-                            simNumber = null,
-                            score = bestMatch.score,
-                            matchedTitleIndices = if (isNameMatch) nameMatch?.matchedIndices ?: emptyList() else emptyList(),
-                            matchedSubtitleIndices = if (!isNameMatch) phoneMatch?.matchedIndices ?: emptyList() else emptyList(),
-                        )
-                    } else {
-                        null
-                    }
-                }
-
-            if (match != null) results.add(match)
+        synchronized(queryCacheLock) {
+            queryCache =
+                ContactQueryCacheState(
+                    generation = generation,
+                    includePhoneNumbers = includePhoneNumbers,
+                    queryLower = queryLower,
+                    matchedContacts = matchedContacts,
+                )
         }
 
         // Sort by score (descending), then by starred status, then alphabetically
@@ -154,14 +206,13 @@ class ContactsProvider(
                 buildContactResult(scored)
             }
         }.ifEmpty {
-            if (normalized.isBlank()) return@ifEmpty emptyList()
             // Nothing matched at all — try a typo-tolerant fallback over
             // contact names only (not phone numbers/SIMs, where "edit
             // distance" isn't a meaningful notion of a typo).
             TypoFallbackMatcher.match(
-                queryLower = normalized.lowercase(),
+                queryLower = queryLower,
                 candidates = contacts,
-                labelOf = { it.displayName.lowercase() },
+                labelOf = { it.displayNameLower },
                 frequencyOf = { contact -> rankingRepository.getGlobalResultFrequency("$id:${contact.id}") },
             ).map { match ->
                 buildContactResult(
@@ -181,14 +232,20 @@ class ContactsProvider(
         val contact = scored.contact!!
         val primaryNumber = contact.phoneNumbers.firstOrNull()?.number
         val subtitle = primaryNumber ?: context.getString(R.string.contacts_no_phone_number)
+        val cachedThumb = contactsRepository.getCachedThumbnail(contact.id)
 
         return ProviderResult(
             id = "$id:${contact.id}",
             title = contact.displayName,
             subtitle = subtitle,
-            icon = null,
+            icon = cachedThumb,
             defaultVectorIcon = Icons.Outlined.Person,
-            iconLoader = { contactsRepository.loadContactThumbnail(contact.id) },
+            iconLoader =
+                if (cachedThumb != null) {
+                    null
+                } else {
+                    { contactsRepository.loadContactThumbnail(contact.id) }
+                },
             providerId = id,
             extras =
                 mapOf(

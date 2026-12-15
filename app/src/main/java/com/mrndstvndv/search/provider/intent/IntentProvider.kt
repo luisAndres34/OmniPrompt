@@ -2,7 +2,9 @@ package com.mrndstvndv.search.provider.intent
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Share
 import com.mrndstvndv.search.R
@@ -38,6 +40,37 @@ class IntentProvider(
 ) : Provider {
     override val id: String = "intent"
     override val displayName: String = context.getString(R.string.provider_intent_launcher)
+
+    private val badgedIconCache =
+        object : LruCache<String, Bitmap>(BADGED_ICON_CACHE_MAX_KB) {
+            override fun sizeOf(
+                key: String,
+                value: Bitmap,
+            ): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+
+    @Volatile
+    private var lastThemeSignature: String? = null
+
+    private fun currentThemeSignature(): String {
+        val prefs = globalSettingsRepository.themePreferences.value
+        val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val signature = "${prefs.mode.name}:${prefs.palette.name}:${prefs.pureBlack}:$nightMode"
+        val prev = lastThemeSignature
+        if (prev != null && prev != signature) {
+            badgedIconCache.evictAll()
+        }
+        lastThemeSignature = signature
+        return signature
+    }
+
+    private fun buildIconCacheKey(config: IntentConfig): String {
+        val themeSig = currentThemeSignature()
+        return "${config.id}:${config.customIconPath.orEmpty()}:${config.packageName}:$themeSig"
+    }
+
+    private fun getCachedBadgedIcon(config: IntentConfig): Bitmap? =
+        badgedIconCache.get(buildIconCacheKey(config))
 
     override val triggers: List<SearchTrigger>
         get() =
@@ -78,14 +111,16 @@ class IntentProvider(
                 targetLabel
             }
 
+        val cachedIcon = getCachedBadgedIcon(config)
         return listOf(
             createTriggerResult(
                 invocation = invocation,
                 id = "$id:${config.id}",
                 title = config.title,
                 subtitle = subtitle,
+                icon = cachedIcon,
                 vectorIcon = Icons.Outlined.Share,
-                iconLoader = getIconLoader(config),
+                iconLoader = if (cachedIcon != null) null else getIconLoader(config),
                 providerId = id,
                 triggerId = config.id,
                 onSelect = { executeIntent(config, payload) },
@@ -115,11 +150,14 @@ class IntentProvider(
 
         val parsedTrigger = TriggerParser.parse(cleaned)
         val searchTerm = parsedTrigger.firstToken
+        val searchTermLower = searchTerm.lowercase()
+        val searchTermMask = FuzzyMatcher.computeQueryMask(searchTermLower)
 
         // Fuzzy match first word against titles
         val scored =
             configs.mapNotNull { config ->
-                val titleMatch = FuzzyMatcher.match(searchTerm, config.title)
+                if ((config.titleMask and searchTermMask) != searchTermMask) return@mapNotNull null
+                val titleMatch = FuzzyMatcher.match(searchTermLower, config.title, config.titleLower)
                 if (titleMatch != null) {
                     Triple(config, titleMatch.score, titleMatch.matchedIndices)
                 } else {
@@ -132,9 +170,9 @@ class IntentProvider(
             // Nothing matched at all — try a typo-tolerant fallback over
             // configured shortcut titles.
             return TypoFallbackMatcher.match(
-                queryLower = searchTerm.lowercase(),
+                queryLower = searchTermLower,
                 candidates = configs,
-                labelOf = { it.title.lowercase() },
+                labelOf = { it.titleLower },
                 frequencyOf = { config -> rankingRepository.getGlobalResultFrequency("$id:${config.id}") },
             ).mapIndexed { index, match ->
                 buildIntentResult(
@@ -191,6 +229,7 @@ class IntentProvider(
 
         val targetLabel = config.packageName.ifEmpty { systemLabel }
 
+        val cachedIcon = getCachedBadgedIcon(config)
         return ProviderResult(
             id = "$id:${config.id}",
             title = config.title,
@@ -204,8 +243,9 @@ class IntentProvider(
                 } else {
                     targetLabel
                 },
+            icon = cachedIcon,
             vectorIcon = Icons.Outlined.Share,
-            iconLoader = getIconLoader(config),
+            iconLoader = if (cachedIcon != null) null else getIconLoader(config),
             providerId = id,
             onSelect = { executeIntent(config, rawPayload) },
             keepOverlayUntilExit = true,
@@ -339,7 +379,10 @@ class IntentProvider(
 
     private fun getIconLoader(config: IntentConfig): (suspend () -> Bitmap?) {
         return {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val cacheKey = buildIconCacheKey(config)
+            badgedIconCache.get(cacheKey)?.let { return@let it }
+            withContext(Dispatchers.IO) {
+                badgedIconCache.get(cacheKey)?.let { return@withContext it }
                 val baseBitmap =
                     when {
                         !config.customIconPath.isNullOrEmpty() -> {
@@ -355,15 +398,24 @@ class IntentProvider(
                         else -> null
                     }
                 if (baseBitmap != null) {
-                    com.mrndstvndv.search.util.createBadgedIcon(
-                        context,
-                        baseBitmap,
-                        R.drawable.ic_share,
-                    )
+                    val badged =
+                        com.mrndstvndv.search.util.createBadgedIcon(
+                            context,
+                            baseBitmap,
+                            R.drawable.ic_share,
+                        )
+                    if (badged != null) {
+                        badgedIconCache.put(cacheKey, badged)
+                    }
+                    badged
                 } else {
                     null
                 }
             }
         }
+    }
+
+    private companion object {
+        const val BADGED_ICON_CACHE_MAX_KB = 4 * 1024
     }
 }

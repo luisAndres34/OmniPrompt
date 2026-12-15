@@ -1273,10 +1273,12 @@ class SearchActivity : ComponentActivity() {
                         finish()
                     }
                 }
+                val cachedFavicon = FaviconLoader.getCachedFavicon(resolvedSite.id)
                 ProviderResult(
                     id = "alias:web:${entry.alias}",
                     title = if (query.isBlank()) resolvedSite.displayName else query,
                     subtitle = getString(R.string.alias_web_subtitle, entry.alias, resolvedSite.displayName),
+                    icon = cachedFavicon,
                     providerId = target.providerId,
                     onSelect = action,
                     aliasTarget = target,
@@ -1285,7 +1287,12 @@ class SearchActivity : ComponentActivity() {
                     // Aggregate frequency by site rather than per-query
                     frequencyKey = "web-search:${resolvedSite.id}",
                     // Load favicon from the site's URL
-                    iconLoader = { FaviconLoader.loadFavicon(this@SearchActivity, resolvedSite.id) },
+                    iconLoader =
+                        if (cachedFavicon != null) {
+                            null
+                        } else {
+                            { FaviconLoader.loadFavicon(this@SearchActivity, resolvedSite.id) }
+                        },
                 )
             }
 

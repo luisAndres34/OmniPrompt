@@ -8,6 +8,7 @@ import androidx.annotation.StringRes
 import androidx.core.content.edit
 import com.mrndstvndv.search.BuildConfig
 import com.mrndstvndv.search.R
+import com.mrndstvndv.search.util.FuzzyMatcher
 import com.mrndstvndv.search.util.GitHubUpdateChecker
 import com.mrndstvndv.search.util.VersionComparator
 import kotlinx.coroutines.CoroutineScope
@@ -770,6 +771,9 @@ data class WebSearchSite(
     val urlTemplate: String,
     val enabled: Boolean = true,
 ) {
+    val displayNameLower: String = displayName.lowercase()
+    val displayNameMask: Long = FuzzyMatcher.computeCharMask(displayNameLower)
+
     fun buildUrl(query: String): String {
         val template = normalizedTemplate()
         val encoded = Uri.encode(query)
@@ -816,19 +820,24 @@ data class Quicklink(
     val url: String,
     val hasFavicon: Boolean = false,
 ) {
+    val titleLower: String = title.lowercase()
+    val titleMask: Long = FuzzyMatcher.computeCharMask(titleLower)
+    private val cachedDomain: String =
+        url
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore("?")
+    val domainLower: String = cachedDomain.lowercase()
+    val domainMask: Long = FuzzyMatcher.computeCharMask(domainLower)
+
     fun displayUrl(): String =
         url
             .removePrefix("https://")
             .removePrefix("http://")
             .removeSuffix("/")
 
-    fun domain(): String {
-        val withoutProtocol =
-            url
-                .removePrefix("https://")
-                .removePrefix("http://")
-        return withoutProtocol.substringBefore("/").substringBefore("?")
-    }
+    fun domain(): String = cachedDomain
 
     fun toJson(): JSONObject =
         JSONObject().apply {

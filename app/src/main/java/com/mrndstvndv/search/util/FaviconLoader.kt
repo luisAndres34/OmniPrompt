@@ -3,6 +3,7 @@ package com.mrndstvndv.search.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -19,6 +20,17 @@ object FaviconLoader {
     private const val FAVICON_SIZE = 64
     private const val CONNECTION_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 10_000
+    private const val FAVICON_CACHE_MAX_KB = 2 * 1024
+
+    private val faviconCache =
+        object : LruCache<String, Bitmap>(FAVICON_CACHE_MAX_KB) {
+            override fun sizeOf(
+                key: String,
+                value: Bitmap,
+            ): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+
+    fun getCachedFavicon(id: String): Bitmap? = faviconCache.get(id)
 
     /**
      * Fetches a favicon for the given URL using Google's favicon service.
@@ -86,6 +98,7 @@ object FaviconLoader {
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
+            faviconCache.put(id, bitmap)
             true
         } catch (e: Exception) {
             false
@@ -101,16 +114,22 @@ object FaviconLoader {
     suspend fun loadFavicon(
         context: Context,
         id: String,
-    ): Bitmap? =
-        withContext(Dispatchers.IO) {
+    ): Bitmap? {
+        faviconCache.get(id)?.let { return it }
+        return withContext(Dispatchers.IO) {
             try {
                 val file = File(getFaviconsDir(context), "$id.png")
                 if (!file.exists()) return@withContext null
-                BitmapFactory.decodeFile(file.absolutePath)
+                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+                if (bitmap != null) {
+                    faviconCache.put(id, bitmap)
+                }
+                bitmap
             } catch (e: Exception) {
                 null
             }
         }
+    }
 
     /**
      * Deletes a favicon from internal storage.
@@ -121,6 +140,7 @@ object FaviconLoader {
         context: Context,
         id: String,
     ) {
+        faviconCache.remove(id)
         try {
             val file = File(getFaviconsDir(context), "$id.png")
             if (file.exists()) {

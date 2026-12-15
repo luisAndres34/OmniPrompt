@@ -4,7 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.mrndstvndv.search.BuildConfig
@@ -55,6 +58,10 @@ class DeveloperSettingsManager(private val context: Context) {
 
     private var userService: IUserService? = null
     private var isShizukuListenersRegistered = false
+    @Volatile
+    private var cachedDevSettingsEnabled: Boolean? = null
+    @Volatile
+    private var devSettingsObserver: ContentObserver? = null
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -124,6 +131,7 @@ class DeveloperSettingsManager(private val context: Context) {
         } catch (e: Exception) {
             // Shizuku not available
         }
+        registerDevSettingsObserver()
         updatePermissionStatus()
     }
 
@@ -131,6 +139,7 @@ class DeveloperSettingsManager(private val context: Context) {
      * Unregister Shizuku listeners. Call this when the feature is disabled.
      */
     fun unregisterListeners() {
+        unregisterDevSettingsObserver()
         if (!isShizukuListenersRegistered) return
         try {
             Shizuku.removeBinderReceivedListener(binderReceivedListener)
@@ -147,10 +156,34 @@ class DeveloperSettingsManager(private val context: Context) {
      * Refresh the permission status. Call this onResume if needed.
      */
     fun refreshStatus() {
+        cachedDevSettingsEnabled = readDeveloperSettingsEnabledFromSystem()
         updatePermissionStatus()
         val status = _permissionStatus.value
         if (status.isShizukuAvailable && status.hasShizukuPermission && userService == null) {
             bindUserService()
+        }
+    }
+
+    private fun registerDevSettingsObserver() {
+        if (devSettingsObserver != null) return
+        val uri = Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) ?: return
+        val observer =
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    cachedDevSettingsEnabled = readDeveloperSettingsEnabledFromSystem()
+                }
+            }
+        runCatching {
+            context.contentResolver.registerContentObserver(uri, false, observer)
+            devSettingsObserver = observer
+        }
+    }
+
+    private fun unregisterDevSettingsObserver() {
+        val observer = devSettingsObserver ?: return
+        devSettingsObserver = null
+        runCatching {
+            context.contentResolver.unregisterContentObserver(observer)
         }
     }
 
@@ -194,6 +227,11 @@ class DeveloperSettingsManager(private val context: Context) {
      * Check if developer settings are currently enabled.
      */
     fun isDeveloperSettingsEnabled(): Boolean {
+        cachedDevSettingsEnabled?.let { return it }
+        return readDeveloperSettingsEnabledFromSystem().also { cachedDevSettingsEnabled = it }
+    }
+
+    private fun readDeveloperSettingsEnabledFromSystem(): Boolean {
         return try {
             Settings.Global.getInt(
                 context.contentResolver,
@@ -227,6 +265,9 @@ class DeveloperSettingsManager(private val context: Context) {
                 }
             }
 
+        if (result) {
+            cachedDevSettingsEnabled = enabled
+        }
         Log.d(TAG, "setDeveloperSettingsEnabled result: $result")
         return result
     }

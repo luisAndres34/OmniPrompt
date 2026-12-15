@@ -1,6 +1,7 @@
 package com.mrndstvndv.search.provider.intent
 
 import android.content.Intent
+import com.mrndstvndv.search.util.FuzzyMatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -50,6 +51,8 @@ data class IntentConfig(
     // Intent data URI (e.g. "content://.../flows/52/statements/1"). Supports $query replacement.
     val data: String? = null,
 ) {
+    val titleLower: String = title.lowercase()
+    val titleMask: Long = FuzzyMatcher.computeCharMask(titleLower)
     /**
      * Whether this intent expects a query value in its payload, data URI, or extras.
      */

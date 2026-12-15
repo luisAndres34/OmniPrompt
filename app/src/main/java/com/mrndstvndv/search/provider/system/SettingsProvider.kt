@@ -65,7 +65,10 @@ class SettingsProvider(
         val action: String,
         val requiresElevatedPermission: Boolean = false,
         val onLaunch: (suspend () -> Unit)? = null,
-    )
+    ) {
+        val titleLower: String = title.lowercase()
+        val titleMask: Long = FuzzyMatcher.computeCharMask(titleLower)
+    }
 
     private fun string(resId: Int): String = context.getString(resId)
 
@@ -346,6 +349,8 @@ class SettingsProvider(
         val normalized = query.trimmedText
 
         if (normalized.isBlank()) return emptyList()
+        val queryLower = normalized.lowercase()
+        val queryMask = FuzzyMatcher.computeQueryMask(queryLower)
 
         val results = mutableListOf<ProviderResult>()
 
@@ -354,8 +359,7 @@ class SettingsProvider(
         if (systemSettings.developerToggleEnabled) {
             val matchesDeveloperToggle =
                 developerToggleKeywords.any { keyword ->
-                    keyword.contains(normalized, ignoreCase = true) ||
-                        normalized.contains(keyword, ignoreCase = true)
+                    keyword.contains(queryLower) || queryLower.contains(keyword)
                 }
 
             if (matchesDeveloperToggle) {
@@ -366,6 +370,7 @@ class SettingsProvider(
                         isCurrentlyEnabled,
                         permissionStatus.isReady,
                         normalized,
+                        queryLower,
                     )
                 if (toggleResult != null) {
                     results.add(toggleResult)
@@ -399,33 +404,55 @@ class SettingsProvider(
                 }
                 true
             }
-        val hardcodedResults =
+        val hardcodedScored =
             eligibleHardcoded.mapNotNull { item ->
-                val matchResult = FuzzyMatcher.match(normalized, item.title)
-                if (matchResult != null) Pair(item, matchResult) else null
+                if ((item.titleMask and queryMask) != queryMask) return@mapNotNull null
+                val matchResult = FuzzyMatcher.match(queryLower, item.title, item.titleLower)
+                matchResult?.let { Triple(item, it, item.titleLower.trim()) }
             }.sortedByDescending { it.second.score }
-                .map { (item, matchResult) -> buildHardcodedResult(item, matchResult.matchedIndices) }
 
         // Add manifest-discovered settings screens with their own label.
-        val discoveredResults =
+        val discoveredScored =
             settingsCatalog.labeledDiscovered.mapNotNull { activity ->
-                val matchResult = FuzzyMatcher.match(normalized, activity.label)
-                matchResult?.let { activity to it }
+                if ((activity.labelMask and queryMask) != queryMask) return@mapNotNull null
+                val matchResult = FuzzyMatcher.match(queryLower, activity.label, activity.labelLower)
+                matchResult?.let { Triple(activity, it, activity.labelLower.trim()) }
             }.sortedByDescending { it.second.score }
-                .map { (activity, matchResult) -> buildDiscoveredResult(activity, matchResult.matchedIndices) }
 
-        // A canonical-target dedup already collapses activity aliases in the
-        // explorer, but distinct components can still end up with visually
-        // identical titles (a curated hardcoded label matching a discovered
-        // OEM label word-for-word, or two separate screens an OEM names the
-        // same thing). De-dupe on the visible title as a final safety net —
-        // discovered (manifest/skin-specific) entries win ties, since that's
-        // the whole point of preferring them in the first place.
-        val deduped = linkedMapOf<String, ProviderResult>()
-        (discoveredResults + hardcodedResults).forEach { result ->
-            deduped.putIfAbsent(result.title.trim().lowercase(), result)
+        if (discoveredScored.isEmpty()) {
+            val seenTitles = if (hardcodedScored.size > 1) HashSet<String>(hardcodedScored.size * 2) else null
+            for ((item, matchResult, trimmedLower) in hardcodedScored) {
+                if (seenTitles == null || seenTitles.add(trimmedLower)) {
+                    results.add(buildHardcodedResult(item, matchResult.matchedIndices))
+                }
+            }
+        } else if (hardcodedScored.isEmpty()) {
+            val seenTitles = if (discoveredScored.size > 1) HashSet<String>(discoveredScored.size * 2) else null
+            for ((activity, matchResult, trimmedLower) in discoveredScored) {
+                if (seenTitles == null || seenTitles.add(trimmedLower)) {
+                    results.add(buildDiscoveredResult(activity, matchResult.matchedIndices))
+                }
+            }
+        } else {
+            // A canonical-target dedup already collapses activity aliases in the
+            // explorer, but distinct components can still end up with visually
+            // identical titles (a curated hardcoded label matching a discovered
+            // OEM label word-for-word, or two separate screens an OEM names the
+            // same thing). De-dupe on the visible title as a final safety net —
+            // discovered (manifest/skin-specific) entries win ties, since that's
+            // the whole point of preferring them in the first place.
+            val seenTitles = HashSet<String>((discoveredScored.size + hardcodedScored.size) * 2)
+            for ((activity, matchResult, trimmedLower) in discoveredScored) {
+                if (seenTitles.add(trimmedLower)) {
+                    results.add(buildDiscoveredResult(activity, matchResult.matchedIndices))
+                }
+            }
+            for ((item, matchResult, trimmedLower) in hardcodedScored) {
+                if (seenTitles.add(trimmedLower)) {
+                    results.add(buildHardcodedResult(item, matchResult.matchedIndices))
+                }
+            }
         }
-        results.addAll(deduped.values)
 
         if (results.isEmpty()) {
             // Nothing matched at all — try a typo-tolerant fallback over the
@@ -433,23 +460,23 @@ class SettingsProvider(
             val fallbackCandidates =
                 settingsCatalog.labeledDiscovered.map { activity ->
                     TypoFallbackCandidate(
-                        label = activity.label,
+                        labelLower = activity.labelLower,
                         resultId = "$id:${activity.componentName.flattenToString()}",
                     ) { buildDiscoveredResult(activity, emptyList()) }
                 } +
                     eligibleHardcoded.map { item ->
                         TypoFallbackCandidate(
-                            label = item.title,
+                            labelLower = item.titleLower,
                             resultId = "$id:${item.action}",
                         ) { buildHardcodedResult(item, emptyList()) }
                     }
             results.addAll(
                 TypoFallbackMatcher.match(
-                    queryLower = normalized.lowercase(),
+                    queryLower = queryLower,
                     candidates = fallbackCandidates,
-                    labelOf = { it.label.lowercase() },
+                    labelOf = { it.labelLower },
                     frequencyOf = { rankingRepository.getGlobalResultFrequency(it.resultId) },
-                ).distinctBy { it.item.label.trim().lowercase() }
+                ).distinctBy { it.item.labelLower.trim() }
                     .map { it.item.build() },
             )
         }
@@ -458,7 +485,7 @@ class SettingsProvider(
     }
 
     private class TypoFallbackCandidate(
-        val label: String,
+        val labelLower: String,
         val resultId: String,
         val build: () -> ProviderResult,
     )
@@ -556,6 +583,7 @@ class SettingsProvider(
         isCurrentlyEnabled: Boolean,
         isReady: Boolean,
         query: String,
+        queryLower: String = query.lowercase(),
     ): ProviderResult? {
         val title =
             if (isCurrentlyEnabled) {
@@ -578,8 +606,8 @@ class SettingsProvider(
             }
 
         // Get match indices for highlighting
-        val titleMatch = FuzzyMatcher.match(query, title)
-        val subtitleMatch = FuzzyMatcher.match(query, subtitle)
+        val titleMatch = FuzzyMatcher.match(queryLower, title, title.lowercase())
+        val subtitleMatch = FuzzyMatcher.match(queryLower, subtitle, subtitle.lowercase())
 
         return ProviderResult(
             id = "$id:developer-toggle",
