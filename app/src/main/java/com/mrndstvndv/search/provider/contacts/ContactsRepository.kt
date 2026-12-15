@@ -23,9 +23,13 @@ class ContactsRepository(
     private val context: Context,
 ) {
     private val contentResolver = context.contentResolver
+    @Volatile
     private var cachedContacts: List<ContactEntry>? = null
     private val cacheMutex = Mutex()
     private val photoCache = mutableMapOf<String, Bitmap?>()
+
+    val isLoaded: Boolean
+        get() = cachedContacts != null
 
     /**
      * Checks if the app has READ_CONTACTS permission.

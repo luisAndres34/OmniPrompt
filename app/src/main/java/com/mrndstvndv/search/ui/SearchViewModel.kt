@@ -21,6 +21,7 @@ import com.mrndstvndv.search.provider.model.dynamicTriggerFrequencyQuery
 import com.mrndstvndv.search.ui.components.ContactActionData
 import com.mrndstvndv.search.ui.components.TriggerState
 import com.mrndstvndv.search.ui.components.findTriggerMatch
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -129,24 +130,36 @@ class SearchViewModel(
         pendingQueryJob?.cancel()
 
         val currentQueryText = _textState.value.text
+        val currentTriggerState = _uiState.value.triggerState
+
+        // Immediate short-circuit when query is blank and no trigger is active:
+        // avoid launching a coroutine, waiting, or running providers on empty input.
+        if (currentTriggerState == null && currentQueryText.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    providerResults = emptyList(),
+                    shouldShowResults = false,
+                    matchedAlias = null,
+                    currentNormalizedQuery = "",
+                )
+            }
+            return
+        }
+
         val suppressedTriggerIds =
             suppressedTriggerMatch
                 ?.takeIf { TriggerParser.parse(currentQueryText).firstToken.equals(it.matchedToken, ignoreCase = true) }
                 ?.let { setOf(it.triggerId) }
                 ?: emptySet()
-        val currentTriggerState = _uiState.value.triggerState
         val enabledProviders = settingsRepository.enabledProviders.value
         val activeProviders = providers.filter { enabledProviders[it.id] ?: true }
         val useFrequencyRanking = rankingRepository.useFrequencyRanking.value
 
         pendingQueryJob =
-            viewModelScope.launch {
-                delay(80)
-
+            viewModelScope.launch(Dispatchers.Default) {
                 if (currentTriggerState != null) {
                     val triggerFrequencyQuery =
                         dynamicTriggerFrequencyQuery(currentTriggerState.matchedToken)
-                    _uiState.update { it.copy(currentNormalizedQuery = triggerFrequencyQuery) }
                     try {
                         val triggerResults =
                             withContext(Dispatchers.IO) {
@@ -169,26 +182,58 @@ class SearchViewModel(
                                     }
                                 }
                                 TriggerResultPolicy.INCLUDE_ALL_RESULTS -> {
-                                    activeProviders.filter {
-                                            provider ->
+                                    activeProviders.filter { provider ->
                                         provider.canHandle(payloadQuery)
                                     }
                                 }
                             }
-                        val supplementalResults =
-                            sortResults(queryProviders(payloadQuery, supplementalProviders), triggerFrequencyQuery, useFrequencyRanking)
-                        val mergedResults = deduplicateResults(triggerResults + supplementalResults)
+                        val (fastSupplemental, slowSupplemental) =
+                            supplementalProviders.partition { it.isInMemoryFast }
+                        val fastSupplementalResults =
+                            queryProviders(payloadQuery, fastSupplemental, Dispatchers.Default)
+                        val fastMerged =
+                            deduplicateResults(
+                                triggerResults + sortResults(fastSupplementalResults, triggerFrequencyQuery, useFrequencyRanking),
+                            )
                         _uiState.update {
                             it.copy(
-                                providerResults = mergedResults,
-                                shouldShowResults = mergedResults.isNotEmpty(),
+                                currentNormalizedQuery = triggerFrequencyQuery,
+                                providerResults = fastMerged,
+                                shouldShowResults = fastMerged.isNotEmpty(),
                                 matchedAlias = null,
                             )
                         }
-                        logSearchTiming("trigger", currentQueryText, mergedResults.size)
+                        logSearchTiming("trigger-fast", currentQueryText, fastMerged.size)
+
+                        if (slowSupplemental.isNotEmpty()) {
+                            delay(SLOW_LANE_DEBOUNCE_MS)
+                            val slowSupplementalResults =
+                                queryProviders(payloadQuery, slowSupplemental, Dispatchers.IO)
+                            if (slowSupplementalResults.isNotEmpty()) {
+                                val combinedSupplemental =
+                                    sortResults(
+                                        deduplicateResults(fastSupplementalResults + slowSupplementalResults),
+                                        triggerFrequencyQuery,
+                                        useFrequencyRanking,
+                                    )
+                                val combinedMerged = deduplicateResults(triggerResults + combinedSupplemental)
+                                _uiState.update {
+                                    it.copy(
+                                        currentNormalizedQuery = triggerFrequencyQuery,
+                                        providerResults = combinedMerged,
+                                        shouldShowResults = combinedMerged.isNotEmpty(),
+                                        matchedAlias = null,
+                                    )
+                                }
+                                logSearchTiming("trigger-slow", currentQueryText, combinedMerged.size)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         _uiState.update {
                             it.copy(
+                                currentNormalizedQuery = triggerFrequencyQuery,
                                 providerResults = emptyList(),
                                 shouldShowResults = false,
                                 matchedAlias = null,
@@ -200,29 +245,54 @@ class SearchViewModel(
 
                 val match = aliasRepository.matchAlias(currentQueryText)
                 val normalizedText = match?.remainingQuery ?: currentQueryText
-                _uiState.update { it.copy(currentNormalizedQuery = normalizedText) }
+                val aliasTargetToHide = match?.entry?.target
+                val matchedAliasPair = match?.let { Pair(it.entry, normalizedText) }
+                val shouldShow = normalizedText.isNotBlank() || match != null
 
                 val query = Query(normalizedText, originalText = currentQueryText, suppressedTriggerIds = suppressedTriggerIds)
-                val matchingProviders =
-                    activeProviders.filter {
-                            provider ->
-                        provider.canHandle(query)
-                    }
-                val aggregated = queryProviders(query, matchingProviders)
-                val filtered =
-                    match?.entry?.target?.let { aliasTarget ->
-                        aggregated.filterNot { it.aliasTarget == aliasTarget }
-                    } ?: aggregated
-                val sortedResults = sortResults(filtered, normalizedText, useFrequencyRanking)
+                val matchingProviders = activeProviders.filter { provider -> provider.canHandle(query) }
+                val (fastProviders, slowProviders) = matchingProviders.partition { it.isInMemoryFast }
+
+                // Fast lane: 0 ms debounce, pure in-memory execution on Dispatchers.Default
+                val fastAggregated = queryProviders(query, fastProviders, Dispatchers.Default)
+                val fastFiltered =
+                    aliasTargetToHide?.let { target ->
+                        fastAggregated.filterNot { it.aliasTarget == target }
+                    } ?: fastAggregated
+                val fastSorted = sortResults(fastFiltered, normalizedText, useFrequencyRanking)
 
                 _uiState.update {
                     it.copy(
-                        providerResults = sortedResults,
-                        shouldShowResults = normalizedText.isNotBlank() || match != null,
-                        matchedAlias = match?.let { Pair(it.entry, normalizedText) },
+                        currentNormalizedQuery = normalizedText,
+                        providerResults = fastSorted,
+                        shouldShowResults = shouldShow,
+                        matchedAlias = matchedAliasPair,
                     )
                 }
-                logSearchTiming("query", normalizedText, sortedResults.size)
+                logSearchTiming("fast", normalizedText, fastSorted.size)
+
+                // Slow lane: short debounce before hitting SQLite / slow IPC
+                if (slowProviders.isNotEmpty()) {
+                    delay(SLOW_LANE_DEBOUNCE_MS)
+                    val slowAggregated = queryProviders(query, slowProviders, Dispatchers.IO)
+                    if (slowAggregated.isNotEmpty()) {
+                        val combined = deduplicateResults(fastAggregated + slowAggregated)
+                        val combinedFiltered =
+                            aliasTargetToHide?.let { target ->
+                                combined.filterNot { it.aliasTarget == target }
+                            } ?: combined
+                        val combinedSorted = sortResults(combinedFiltered, normalizedText, useFrequencyRanking)
+                        _uiState.update {
+                            it.copy(
+                                currentNormalizedQuery = normalizedText,
+                                providerResults = combinedSorted,
+                                shouldShowResults = shouldShow,
+                                matchedAlias = matchedAliasPair,
+                            )
+                        }
+                        logSearchTiming("slow", normalizedText, combinedSorted.size)
+                    }
+                }
             }
     }
 
@@ -465,12 +535,26 @@ class SearchViewModel(
     private suspend fun queryProviders(
         query: Query,
         providersToQuery: List<Provider>,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): List<ProviderResult> {
         if (providersToQuery.isEmpty()) return emptyList()
+        if (providersToQuery.size == 1) {
+            val provider = providersToQuery[0]
+            return withContext(dispatcher) {
+                try {
+                    provider.query(query)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    emptyList()
+                }
+            }
+        }
         val allResults =
             supervisorScope {
                 providersToQuery.map { provider ->
-                    async(Dispatchers.IO) {
+                    async(dispatcher) {
                         try {
                             provider.query(query)
                         } catch (e: CancellationException) {
@@ -490,17 +574,26 @@ class SearchViewModel(
         normalizedText: String,
         useFrequencyRanking: Boolean,
     ): List<ProviderResult> {
-        val providerOrder = rankingRepository.providerOrder.value
-        val rankMap = providerOrder.withIndex().associate { it.value to it.index }
+        val rankMap = rankingRepository.getProviderRankMap()
+        val frequencyLookup =
+            if (useFrequencyRanking) {
+                rankingRepository.createFrequencyLookup(normalizedText)
+            } else {
+                null
+            }
         return sortSearchResults(
             results = results,
             providerRankMap = rankMap,
-            fallbackRank = providerOrder.size,
+            fallbackRank = rankMap.size,
             useFrequencyRanking = useFrequencyRanking,
             frequencyLookup = { resultId, frequencyQuery ->
-                rankingRepository.getResultFrequency(resultId, frequencyQuery ?: normalizedText)
+                frequencyLookup?.getFrequency(resultId, frequencyQuery) ?: 0f
             },
         )
+    }
+
+    private companion object {
+        const val SLOW_LANE_DEBOUNCE_MS = 50L
     }
 }
 

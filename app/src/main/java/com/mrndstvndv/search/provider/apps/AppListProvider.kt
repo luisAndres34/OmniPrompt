@@ -63,7 +63,7 @@ class AppListProvider(
     private var cachedAliasEntries: List<AliasEntry>? = null
     private var cachedAliasNames: AppAliasNames = emptyMap()
 
-    override fun canHandle(query: Query): Boolean = true
+    override fun canHandle(query: Query): Boolean = !query.isBlank
 
     override suspend fun query(query: Query): List<ProviderResult> {
         val queryStartNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
