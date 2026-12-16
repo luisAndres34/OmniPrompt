@@ -55,7 +55,7 @@ class AppListProvider(
     private val queryCacheLock = Any()
     private var queryCache: AppQueryCacheState? = null
 
-    override fun canHandle(query: Query): Boolean = true
+    override fun canHandle(query: Query): Boolean = !query.isBlank
 
     override suspend fun query(query: Query): List<ProviderResult> {
         val normalized = query.trimmedText

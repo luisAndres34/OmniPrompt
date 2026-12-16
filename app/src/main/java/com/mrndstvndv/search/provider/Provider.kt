@@ -24,6 +24,13 @@ interface Provider {
     val triggers: List<SearchTrigger>
         get() = emptyList()
 
+    /**
+     * Whether this provider executes purely in memory (< ~1 ms) and can run on the fast lane
+     * with 0 ms debounce. Slow I/O/SQLite/IPC providers return false.
+     */
+    val isInMemoryFast: Boolean
+        get() = true
+
     /** Optional initialization hook for heavy setup. */
     fun initialize() {}
 

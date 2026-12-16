@@ -41,6 +41,7 @@ class FileSearchProvider(
 
     override val id: String = "file-search"
     override val displayName: String = context.getString(R.string.provider_file_search)
+    override val isInMemoryFast: Boolean get() = false
 
     override fun canHandle(query: Query): Boolean {
         if (query.isBlank) return false

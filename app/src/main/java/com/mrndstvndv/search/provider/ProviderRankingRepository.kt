@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -60,6 +62,7 @@ class ProviderRankingRepository private constructor(
             }
     }
 
+    private val ioScope: CoroutineScope? = scope
     private val preferences: SharedPreferences =
         context.getSharedPreferences(
             PREF_NAME,
@@ -69,6 +72,9 @@ class ProviderRankingRepository private constructor(
     // Initialize with defaults; actual values loaded async in init block
     private val _providerOrder = MutableStateFlow(DEFAULT_PROVIDER_ORDER)
     val providerOrder: StateFlow<List<String>> = _providerOrder
+
+    @Volatile
+    private var _providerRankMap: Map<String, Int> = buildProviderRankMap(DEFAULT_PROVIDER_ORDER)
 
     private val _useFrequencyRanking = MutableStateFlow(true)
     val useFrequencyRanking: StateFlow<Boolean> = _useFrequencyRanking
@@ -82,7 +88,13 @@ class ProviderRankingRepository private constructor(
 
     // Aggregated global frequency map (cached for performance)
     // Map<ResultId, Score>
+    @Volatile
     private var _globalFrequencyMap: Map<String, Float> = emptyMap()
+
+    private val saveMutex = Mutex()
+
+    @Volatile
+    private var pendingFrequencySave: Map<String, Map<String, Float>>? = null
 
     private val _decayAmount = MutableStateFlow(1.0f)
     val decayAmount: StateFlow<Float> = _decayAmount
@@ -90,7 +102,9 @@ class ProviderRankingRepository private constructor(
     init {
         if (scope != null) {
             scope.launch(Dispatchers.IO) {
-                _providerOrder.value = loadProviderOrder()
+                val order = loadProviderOrder()
+                _providerRankMap = buildProviderRankMap(order)
+                _providerOrder.value = order
                 _useFrequencyRanking.value = loadUseFrequencyRanking()
                 _queryBasedRankingEnabled.value = loadQueryBasedRankingEnabled()
                 _resultFrequency.value = loadResultFrequency()
@@ -99,7 +113,9 @@ class ProviderRankingRepository private constructor(
             }
         } else {
             // Synchronous load (for Workers already on IO thread)
-            _providerOrder.value = loadProviderOrder()
+            val order = loadProviderOrder()
+            _providerRankMap = buildProviderRankMap(order)
+            _providerOrder.value = order
             _useFrequencyRanking.value = loadUseFrequencyRanking()
             _queryBasedRankingEnabled.value = loadQueryBasedRankingEnabled()
             _resultFrequency.value = loadResultFrequency()
@@ -112,8 +128,48 @@ class ProviderRankingRepository private constructor(
      * Get the rank/position of a provider (for provider-level sorting).
      * Provider ranking is always based on manual order, not frequency.
      */
-    fun getProviderRank(providerId: String): Int =
-        _providerOrder.value.indexOf(providerId).takeIf { it >= 0 } ?: Int.MAX_VALUE
+    fun getProviderRank(providerId: String): Int = _providerRankMap[providerId] ?: Int.MAX_VALUE
+
+    fun getProviderRankMap(): Map<String, Int> = _providerRankMap
+
+    class FrequencyLookup internal constructor(
+        private val queryBased: Boolean,
+        private val normalizedDefaultQuery: String,
+        private val defaultQueryCounts: Map<String, Float>,
+        private val allQueryCounts: Map<String, Map<String, Float>>,
+        private val globalCounts: Map<String, Float>,
+    ) {
+        fun getFrequency(
+            resultId: String,
+            overrideFrequencyQuery: String?,
+        ): Float {
+            if (!queryBased) {
+                return globalCounts[resultId] ?: 0f
+            }
+            if (overrideFrequencyQuery == null) {
+                return defaultQueryCounts[resultId] ?: 0f
+            }
+            val normalizedOverride = overrideFrequencyQuery.trim().lowercase()
+            if (normalizedOverride == normalizedDefaultQuery) {
+                return defaultQueryCounts[resultId] ?: 0f
+            }
+            return allQueryCounts[normalizedOverride]?.get(resultId) ?: 0f
+        }
+    }
+
+    fun createFrequencyLookup(defaultQuery: String): FrequencyLookup {
+        val queryBased = _queryBasedRankingEnabled.value
+        val normalizedDefaultQuery = normalizeQuery(defaultQuery)
+        val allCounts = _resultFrequency.value
+        val defaultCounts = if (queryBased) allCounts[normalizedDefaultQuery] ?: emptyMap() else emptyMap()
+        return FrequencyLookup(
+            queryBased = queryBased,
+            normalizedDefaultQuery = normalizedDefaultQuery,
+            defaultQueryCounts = defaultCounts,
+            allQueryCounts = allCounts,
+            globalCounts = _globalFrequencyMap,
+        )
+    }
 
     /**
      * Get the frequency rank of a result (for result-level sorting when frequency mode is enabled).
@@ -173,6 +229,7 @@ class ProviderRankingRepository private constructor(
      * Update the provider order
      */
     fun setProviderOrder(order: List<String>) {
+        _providerRankMap = buildProviderRankMap(order)
         _providerOrder.value = order
         saveProviderOrder(order)
     }
@@ -293,7 +350,7 @@ class ProviderRankingRepository private constructor(
         _globalFrequencyMap = currentGlobal
 
         _resultFrequency.value = current
-        saveResultFrequency(current)
+        scheduleSaveResultFrequency(current)
     }
 
     /**
@@ -331,7 +388,28 @@ class ProviderRankingRepository private constructor(
     fun resetResultFrequency() {
         _resultFrequency.value = emptyMap()
         _globalFrequencyMap = emptyMap()
-        saveResultFrequency(emptyMap())
+        scheduleSaveResultFrequency(emptyMap())
+    }
+
+    private fun buildProviderRankMap(order: List<String>): Map<String, Int> =
+        buildMap(order.size) {
+            order.forEachIndexed { index, id -> put(id, index) }
+        }
+
+    private fun scheduleSaveResultFrequency(snapshot: Map<String, Map<String, Float>>) {
+        val targetScope = ioScope
+        if (targetScope == null) {
+            saveResultFrequency(snapshot)
+            return
+        }
+        pendingFrequencySave = snapshot
+        targetScope.launch(Dispatchers.IO) {
+            saveMutex.withLock {
+                val latest = pendingFrequencySave ?: return@withLock
+                pendingFrequencySave = null
+                saveResultFrequency(latest)
+            }
+        }
     }
 
     private fun rebuildGlobalFrequency() {

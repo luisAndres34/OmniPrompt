@@ -26,11 +26,14 @@ class ContactsProvider(
 ) : Provider {
     override val id: String = "contacts"
     override val displayName: String = context.getString(R.string.provider_contacts)
+    override val isInMemoryFast: Boolean
+        get() = contactsRepository.isLoaded
 
     private fun buildSimNumberTitle(displayName: String): String =
         context.getString(R.string.contacts_my_number, displayName)
 
     override fun canHandle(query: Query): Boolean {
+        if (query.isBlank) return false
         // Only handle if provider is enabled and has permission
         val isEnabled = globalSettingsRepository.enabledProviders.value[id] ?: false
         return isEnabled && contactsRepository.hasContactsPermission()
