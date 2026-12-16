@@ -21,7 +21,7 @@ class AppSearchScoringTest {
                 generation = 1,
                 includePackageName = false,
                 queryLower = "a",
-                matches = listOf(scoreApp(matched, "a", false)!!),
+                matchedApps = listOf(matched),
             )
 
         val candidates = selectAppSearchCandidates("al", false, catalog, cache)
@@ -39,7 +39,7 @@ class AppSearchScoringTest {
                 generation = 1,
                 includePackageName = false,
                 queryLower = "a",
-                matches = listOf(scoreApp(matched, "a", false)!!),
+                matchedApps = listOf(matched),
             )
 
         assertSame(catalog.apps, selectAppSearchCandidates("al", false, catalog, staleCache))
@@ -69,7 +69,7 @@ class AppSearchScoringTest {
                 generation = 1,
                 includePackageName = false,
                 queryLower = "a",
-                matches = prefixMatches.reversed(),
+                matchedApps = prefixMatches.reversed().map { it.app },
             )
 
         val direct =
@@ -137,7 +137,7 @@ class AppSearchScoringTest {
                 generation = 1,
                 includePackageName = false,
                 queryLower = "t",
-                matches = emptyList(),
+                matchedApps = emptyList(),
             )
         val aliasNames = buildAppAliasNames(listOf(aliasEntry("telegram", forkgram)))
 

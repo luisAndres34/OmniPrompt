@@ -33,16 +33,32 @@ object TypoFallbackMatcher {
     ): List<Candidate<T>> {
         if (queryLower.isBlank()) return emptyList()
         val maxDistance = maxAllowedEditDistance(queryLower.length)
-        return candidates
-            .mapNotNull { item ->
-                val distance =
-                    LevenshteinMatcher.distanceWithinThreshold(queryLower, labelOf(item), maxDistance)
-                        ?: return@mapNotNull null
-                Candidate(item = item, distance = distance, frequency = frequencyOf(item))
-            }.sortedWith(
-                compareBy<Candidate<T>> { it.distance }
-                    .thenByDescending { it.frequency },
-            )
+        var prevBuf = IntArray(64)
+        var currBuf = IntArray(64)
+        val matched = ArrayList<Candidate<T>>()
+        for (i in 0 until candidates.size) {
+            val item = candidates[i]
+            val label = labelOf(item)
+            val neededSize = label.length + 1
+            if (neededSize > prevBuf.size) {
+                val nextSize = maxOf(prevBuf.size * 2, neededSize)
+                prevBuf = IntArray(nextSize)
+                currBuf = IntArray(nextSize)
+            }
+            val distance =
+                LevenshteinMatcher.distanceWithinThreshold(
+                    a = queryLower,
+                    b = label,
+                    maxDistance = maxDistance,
+                    prevRowBuf = prevBuf,
+                    currRowBuf = currBuf,
+                ) ?: continue
+            matched.add(Candidate(item = item, distance = distance, frequency = frequencyOf(item)))
+        }
+        return matched.sortedWith(
+            compareBy<Candidate<T>> { it.distance }
+                .thenByDescending { it.frequency },
+        )
     }
 
     /**

@@ -76,15 +76,6 @@ class SearchViewModel(
         val matchedToken: String,
     )
 
-    private data class ResultSortMetadata(
-        val result: ProviderResult,
-        val providerRank: Int,
-        val frequencyScore: Float,
-    ) {
-        val hasFrequency: Boolean
-            get() = frequencyScore > 0f
-    }
-
     init {
         val providerList = container.providers
         providers = providerList
@@ -447,10 +438,8 @@ class SearchViewModel(
             else -> "$matchedToken $payload"
         }
 
-    private fun deduplicateResults(results: List<ProviderResult>): List<ProviderResult> {
-        val seenIds = mutableSetOf<String>()
-        return results.filter { seenIds.add(it.id) }
-    }
+    private fun deduplicateResults(results: List<ProviderResult>): List<ProviderResult> =
+        deduplicateSearchResults(results)
 
     private suspend fun queryProviders(
         query: Query,
@@ -482,36 +471,15 @@ class SearchViewModel(
     ): List<ProviderResult> {
         val providerOrder = rankingRepository.providerOrder.value
         val rankMap = providerOrder.withIndex().associate { it.value to it.index }
-        val sortMetadata =
-            results.map { result ->
-                val providerRank = rankMap[result.providerId] ?: providerOrder.size
-                val frequencyQuery = result.frequencyQuery ?: normalizedText
-                val frequencyScore =
-                    if (useFrequencyRanking) {
-                        rankingRepository.getResultFrequency(result.frequencyKey, frequencyQuery)
-                    } else {
-                        0f
-                    }
-                ResultSortMetadata(
-                    result = result,
-                    providerRank = providerRank,
-                    frequencyScore = frequencyScore,
-                )
-            }
-
-        if (!useFrequencyRanking) {
-            return sortMetadata
-                .sortedBy { it.providerRank }
-                .map { it.result }
-        }
-
-        return sortMetadata
-            .sortedWith(
-                compareBy<ResultSortMetadata>(
-                    { if (it.hasFrequency) 0 else 1 },
-                    { if (it.hasFrequency) -it.frequencyScore else it.providerRank.toFloat() },
-                ),
-            ).map { it.result }
+        return sortSearchResults(
+            results = results,
+            providerRankMap = rankMap,
+            fallbackRank = providerOrder.size,
+            useFrequencyRanking = useFrequencyRanking,
+            frequencyLookup = { resultId, frequencyQuery ->
+                rankingRepository.getResultFrequency(resultId, frequencyQuery ?: normalizedText)
+            },
+        )
     }
 }
 
