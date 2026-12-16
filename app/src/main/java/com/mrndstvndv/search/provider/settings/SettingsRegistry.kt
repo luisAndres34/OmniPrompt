@@ -1,6 +1,5 @@
 package com.mrndstvndv.search.provider.settings
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -33,18 +32,9 @@ object SettingsRegistry {
      */
     fun exportAll(): JSONObject {
         val root = JSONObject()
-        val debug = JSONArray()
         repositories.forEach { (id, repo) ->
-            val json = repo.toBackupJson()
-            root.put(id, json)
-            debug.put(
-                JSONObject().apply {
-                    put("id", id)
-                    put("json", json.toString())
-                }
-            )
+            root.put(id, repo.toBackupJson())
         }
-        root.put("_registry_dump", debug)
         return root
     }
 

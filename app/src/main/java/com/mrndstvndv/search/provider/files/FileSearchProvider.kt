@@ -80,7 +80,7 @@ class FileSearchProvider(
                     id = "$id:${match.documentUri}",
                     title = match.displayName,
                     subtitle = subtitle.text,
-                    icon = null,
+                    icon = iconDescriptor.icon,
                     vectorIcon = iconDescriptor.vectorIcon,
                     iconLoader = iconDescriptor.iconLoader,
                     providerId = id,
@@ -114,58 +114,47 @@ class FileSearchProvider(
         if (match.isDirectory) return IconDescriptor(folderIcon, null)
         val mime = match.mimeType?.lowercase()
         val extension = match.displayName.substringAfterLast('.', "").lowercase()
-        if (isImageFile(mime, extension)) {
+        val thumbType =
+            when {
+                isImageFile(mime, extension) -> ThumbnailType.IMAGE
+                isVideoFile(mime, extension) -> ThumbnailType.VIDEO
+                isAudioFile(mime, extension) -> ThumbnailType.AUDIO
+                else -> null
+            }
+        if (thumbType != null) {
+            val vector =
+                when (thumbType) {
+                    ThumbnailType.IMAGE -> imageIcon
+                    ThumbnailType.VIDEO -> videoIcon
+                    ThumbnailType.AUDIO -> musicIcon
+                }
+            val cached =
+                if (thumbnailsEnabled) {
+                    thumbnailRepository.getCachedThumbnail(
+                        match.documentUri,
+                        match.lastModified,
+                        cropMode,
+                        thumbType,
+                    )
+                } else {
+                    null
+                }
             return IconDescriptor(
-                vectorIcon = imageIcon,
+                vectorIcon = vector,
                 iconLoader =
-                    if (thumbnailsEnabled) {
+                    if (thumbnailsEnabled && cached == null) {
                         {
                             thumbnailRepository.loadThumbnail(
                                 match.documentUri,
                                 match.lastModified,
                                 cropMode,
-                                ThumbnailType.IMAGE,
+                                thumbType,
                             )
                         }
                     } else {
                         null
                     },
-            )
-        }
-        if (isVideoFile(mime, extension)) {
-            return IconDescriptor(
-                vectorIcon = videoIcon,
-                iconLoader =
-                    if (thumbnailsEnabled) {
-                        {
-                            thumbnailRepository.loadThumbnail(
-                                match.documentUri,
-                                match.lastModified,
-                                cropMode,
-                                ThumbnailType.VIDEO,
-                            )
-                        }
-                    } else {
-                        null
-                    },
-            )
-        }
-        if (isAudioFile(mime, extension)) {
-            return IconDescriptor(
-                vectorIcon = musicIcon,
-                iconLoader =
-                    if (thumbnailsEnabled) {
-                        {
-                            thumbnailRepository.loadThumbnail(
-                                match.documentUri,
-                                match.lastModified,
-                                cropMode,
-                                ThumbnailType.AUDIO,
-                            )
-                        }
-                    } else {
-                        null
-                    },
+                icon = cached,
             )
         }
         if (isApkFile(mime, extension)) return IconDescriptor(apkIcon, null)
@@ -311,6 +300,7 @@ class FileSearchProvider(
     private data class IconDescriptor(
         val vectorIcon: ImageVector?,
         val iconLoader: (suspend () -> Bitmap?)?,
+        val icon: Bitmap? = null,
     )
 
     private data class MatchSubtitle(

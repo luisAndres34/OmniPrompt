@@ -2,6 +2,7 @@ package com.mrndstvndv.search.provider.contacts
 
 import android.content.Context
 import android.provider.ContactsContract
+import com.mrndstvndv.search.util.FuzzyMatcher
 
 /**
  * Represents a contact entry from the device's contact list.
@@ -13,7 +14,10 @@ data class ContactEntry(
     val phoneNumbers: List<PhoneNumber>,
     val photoUri: String?,
     val isStarred: Boolean,
-)
+) {
+    val displayNameLower: String = displayName.lowercase()
+    val displayNameMask: Long = FuzzyMatcher.computeCharMask(displayNameLower)
+}
 
 /**
  * Represents a phone number associated with a contact.
@@ -23,6 +27,9 @@ data class PhoneNumber(
     val type: Int,
     val label: String?,
 ) {
+    val numberLower: String = number.lowercase()
+    val numberMask: Long = FuzzyMatcher.computeCharMask(numberLower)
+
     /**
      * Returns the platform-localized label for this phone number type.
      */
@@ -43,4 +50,6 @@ data class SimNumber(
     val displayName: String,
     val slotIndex: Int,
     val subscriptionId: Int,
-)
+) {
+    val numberLower: String = number.lowercase()
+}

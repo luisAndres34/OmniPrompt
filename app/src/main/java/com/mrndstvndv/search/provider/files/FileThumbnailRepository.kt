@@ -23,6 +23,13 @@ class FileThumbnailRepository private constructor(private val context: Context) 
             }
         }
 
+    fun getCachedThumbnail(
+        uriString: String,
+        lastModified: Long,
+        cropMode: FileSearchThumbnailCropMode,
+        type: ThumbnailType,
+    ): Bitmap? = cache.get(buildCacheKey(uriString, lastModified, cropMode, type))
+
     suspend fun loadThumbnail(
         uriString: String,
         lastModified: Long,
@@ -30,7 +37,7 @@ class FileThumbnailRepository private constructor(private val context: Context) 
         type: ThumbnailType,
     ): Bitmap? =
         withContext(Dispatchers.IO) {
-            val key = "$uriString#$lastModified#${type.name}#${cropMode.name}"
+            val key = buildCacheKey(uriString, lastModified, cropMode, type)
             cache.get(key)?.let { return@withContext it }
             val uri = Uri.parse(uriString)
             val decoded =
@@ -166,9 +173,16 @@ class FileThumbnailRepository private constructor(private val context: Context) 
         return cropped
     }
 
+    private fun buildCacheKey(
+        uriString: String,
+        lastModified: Long,
+        cropMode: FileSearchThumbnailCropMode,
+        type: ThumbnailType,
+    ): String = "$uriString#$lastModified#${type.name}#${cropMode.name}"
+
     companion object {
         private const val TARGET_SIZE = 128
-        private const val MAX_CACHE_ITEMS = 1024 // measured in KB
+        private const val MAX_CACHE_ITEMS = 6144 // 6 MB measured in KB
 
         @Volatile
         private var INSTANCE: FileThumbnailRepository? = null

@@ -4,17 +4,25 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.ContactsContract
 import android.telephony.SubscriptionManager
+import android.util.LruCache
 import androidx.core.content.ContextCompat
 import com.mrndstvndv.search.R
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Repository for accessing device contacts and SIM card information.
@@ -23,9 +31,60 @@ class ContactsRepository(
     private val context: Context,
 ) {
     private val contentResolver = context.contentResolver
+    @Volatile
     private var cachedContacts: List<ContactEntry>? = null
+    @Volatile
+    private var cachedSimNumbers: List<SimNumber>? = null
+    @Volatile
+    var catalogGeneration: Long = 0L
+        private set
     private val cacheMutex = Mutex()
-    private val photoCache = mutableMapOf<String, Bitmap?>()
+    private val simMutex = Mutex()
+    private val photoCache =
+        object : LruCache<String, Bitmap>(PHOTO_CACHE_MAX_KB) {
+            override fun sizeOf(
+                key: String,
+                value: Bitmap,
+            ): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    private val missingPhotoKeys = ConcurrentHashMap.newKeySet<String>()
+    private val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var contactsObserver: ContentObserver? = null
+
+    val isLoaded: Boolean
+        get() = cachedContacts != null
+
+    fun registerContactsObserver() {
+        if (contactsObserver != null || !hasContactsPermission()) return
+        val observer =
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    observerScope.launch {
+                        invalidateCache()
+                        clearPhotoCache()
+                    }
+                }
+            }
+        runCatching {
+            contentResolver.registerContentObserver(
+                ContactsContract.Contacts.CONTENT_URI,
+                true,
+                observer,
+            )
+            contactsObserver = observer
+        }
+    }
+
+    fun unregisterContactsObserver() {
+        val observer = contactsObserver ?: return
+        contactsObserver = null
+        runCatching {
+            contentResolver.unregisterContentObserver(observer)
+        }
+    }
+
+    fun getCachedThumbnail(contactId: String): Bitmap? = photoCache.get("thumb:$contactId")
 
     /**
      * Checks if the app has READ_CONTACTS permission.
@@ -189,6 +248,7 @@ class ContactsRepository(
 
         cacheMutex.withLock {
             cachedContacts = contacts
+            catalogGeneration += 1
         }
 
         return contacts
@@ -198,46 +258,63 @@ class ContactsRepository(
      * Retrieves SIM card numbers if permissions are granted and available.
      * Note: Many carriers don't populate the phone number field, so this may return empty.
      */
-    suspend fun getSimNumbers(): List<SimNumber> {
-        if (!hasPhoneStatePermission()) return emptyList()
+    suspend fun getSimNumbers(forceRefresh: Boolean = false): List<SimNumber> {
+        if (!hasPhoneStatePermission()) {
+            cachedSimNumbers = null
+            return emptyList()
+        }
 
-        return withContext(Dispatchers.IO) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                    val subscriptionManager =
-                        context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
-                            ?: return@withContext emptyList()
+        val existing = cachedSimNumbers
+        if (!forceRefresh && existing != null) {
+            return existing
+        }
 
-                    val subscriptions =
-                        try {
-                            subscriptionManager.activeSubscriptionInfoList ?: emptyList()
-                        } catch (e: SecurityException) {
+        return simMutex.withLock {
+            val rechecked = cachedSimNumbers
+            if (!forceRefresh && rechecked != null) {
+                return@withLock rechecked
+            }
+            val loaded =
+                withContext(Dispatchers.IO) {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                            val subscriptionManager =
+                                context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+                                    ?: return@withContext emptyList()
+
+                            val subscriptions =
+                                try {
+                                    subscriptionManager.activeSubscriptionInfoList ?: emptyList()
+                                } catch (e: SecurityException) {
+                                    emptyList()
+                                }
+
+                            subscriptions.mapNotNull { info ->
+                                val number =
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        subscriptionManager.getPhoneNumber(info.subscriptionId)
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        info.number
+                                    }
+                                if (number.isNullOrBlank()) return@mapNotNull null
+
+                                SimNumber(
+                                    number = number,
+                                    displayName = info.displayName?.toString() ?: context.getString(R.string.contacts_sim_slot_fallback, info.simSlotIndex + 1),
+                                    slotIndex = info.simSlotIndex,
+                                    subscriptionId = info.subscriptionId,
+                                )
+                            }
+                        } else {
                             emptyList()
                         }
-
-                    subscriptions.mapNotNull { info ->
-                        val number =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                subscriptionManager.getPhoneNumber(info.subscriptionId)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                info.number
-                            }
-                        if (number.isNullOrBlank()) return@mapNotNull null
-
-                        SimNumber(
-                            number = number,
-                            displayName = info.displayName?.toString() ?: context.getString(R.string.contacts_sim_slot_fallback, info.simSlotIndex + 1),
-                            slotIndex = info.simSlotIndex,
-                            subscriptionId = info.subscriptionId,
-                        )
+                    } catch (e: Exception) {
+                        emptyList()
                     }
-                } else {
-                    emptyList()
                 }
-            } catch (e: Exception) {
-                emptyList()
-            }
+            cachedSimNumbers = loaded
+            loaded
         }
     }
 
@@ -247,18 +324,22 @@ class ContactsRepository(
     suspend fun loadContactPhoto(photoUri: String?): Bitmap? {
         if (photoUri == null) return null
 
-        // Check cache first
-        photoCache[photoUri]?.let { return it }
+        photoCache.get(photoUri)?.let { return it }
+        if (missingPhotoKeys.contains(photoUri)) return null
 
         return withContext(Dispatchers.IO) {
             try {
                 val uri = android.net.Uri.parse(photoUri)
                 val inputStream = contentResolver.openInputStream(uri)
                 val bitmap = inputStream?.use { BitmapFactory.decodeStream(it) }
-                photoCache[photoUri] = bitmap
+                if (bitmap != null) {
+                    photoCache.put(photoUri, bitmap)
+                } else {
+                    missingPhotoKeys.add(photoUri)
+                }
                 bitmap
             } catch (e: Exception) {
-                photoCache[photoUri] = null
+                missingPhotoKeys.add(photoUri)
                 null
             }
         }
@@ -269,7 +350,8 @@ class ContactsRepository(
      */
     suspend fun loadContactThumbnail(contactId: String): Bitmap? {
         val cacheKey = "thumb:$contactId"
-        photoCache[cacheKey]?.let { return it }
+        photoCache.get(cacheKey)?.let { return it }
+        if (missingPhotoKeys.contains(cacheKey)) return null
 
         return withContext(Dispatchers.IO) {
             try {
@@ -285,10 +367,14 @@ class ContactsRepository(
                         false, // preferHighRes = false for thumbnail
                     )
                 val bitmap = inputStream?.use { BitmapFactory.decodeStream(it) }
-                photoCache[cacheKey] = bitmap
+                if (bitmap != null) {
+                    photoCache.put(cacheKey, bitmap)
+                } else {
+                    missingPhotoKeys.add(cacheKey)
+                }
                 bitmap
             } catch (e: Exception) {
-                photoCache[cacheKey] = null
+                missingPhotoKeys.add(cacheKey)
                 null
             }
         }
@@ -300,6 +386,10 @@ class ContactsRepository(
     suspend fun invalidateCache() {
         cacheMutex.withLock {
             cachedContacts = null
+            catalogGeneration += 1
+        }
+        simMutex.withLock {
+            cachedSimNumbers = null
         }
     }
 
@@ -307,10 +397,13 @@ class ContactsRepository(
      * Clears the photo cache.
      */
     fun clearPhotoCache() {
-        photoCache.clear()
+        photoCache.evictAll()
+        missingPhotoKeys.clear()
     }
 
     companion object {
+        private const val PHOTO_CACHE_MAX_KB = 6 * 1024
+
         @Volatile
         private var instance: ContactsRepository? = null
 

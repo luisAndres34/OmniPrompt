@@ -1,9 +1,11 @@
 package com.mrndstvndv.search.provider.model
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.mrndstvndv.search.alias.AliasTarget
 
+@Immutable
 data class ProviderResult(
     val id: String,
     val title: String,

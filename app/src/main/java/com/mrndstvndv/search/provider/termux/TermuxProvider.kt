@@ -118,6 +118,8 @@ class TermuxProvider(
 
         val parsedTrigger = TriggerParser.parse(cleaned)
         val commandPart = parsedTrigger.firstToken
+        val commandPartLower = commandPart.lowercase()
+        val commandPartMask = FuzzyMatcher.computeQueryMask(commandPartLower)
         val argsPart = parsedTrigger.payload.trim()
         val queryArgs = splitArguments(argsPart)
 
@@ -133,8 +135,18 @@ class TermuxProvider(
         val scored =
             commands
                 .mapNotNull { command ->
-                    val titleMatch = FuzzyMatcher.match(commandPart, command.displayName)
-                    val pathMatch = FuzzyMatcher.match(commandPart, command.executablePath)
+                    val titleMatch =
+                        if ((command.displayNameMask and commandPartMask) == commandPartMask) {
+                            FuzzyMatcher.match(commandPartLower, command.displayName, command.displayNameLower)
+                        } else {
+                            null
+                        }
+                    val pathMatch =
+                        if ((command.executablePathMask and commandPartMask) == commandPartMask) {
+                            FuzzyMatcher.match(commandPartLower, command.executablePath, command.executablePathLower)
+                        } else {
+                            null
+                        }
 
                     // Apply penalty to path matches
                     val pathScoreWithPenalty = pathMatch?.let { it.score - PATH_MATCH_PENALTY }
@@ -190,9 +202,9 @@ class TermuxProvider(
             // command display names only (not executable paths, where "edit
             // distance" isn't a meaningful notion of a typo).
             TypoFallbackMatcher.match(
-                queryLower = commandPart.lowercase(),
+                queryLower = commandPartLower,
                 candidates = commands,
-                labelOf = { it.displayName.lowercase() },
+                labelOf = { it.displayNameLower },
                 frequencyOf = { command -> rankingRepository.getGlobalResultFrequency("$id:${command.id}") },
             ).map { match ->
                 buildCommandResult(

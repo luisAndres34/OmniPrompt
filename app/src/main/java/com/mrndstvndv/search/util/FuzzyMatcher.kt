@@ -20,6 +20,24 @@ data class FuzzyMatchResult(
  * - Length bonuses (shorter matches are more relevant)
  */
 object FuzzyMatcher {
+    private const val OTHER_CHAR_MASK_BIT = 1L shl 36
+
+    fun computeCharMask(textLower: String): Long {
+        var mask = 0L
+        for (i in 0 until textLower.length) {
+            val c = textLower[i]
+            val bit =
+                when {
+                    c in 'a'..'z' -> 1L shl (c - 'a')
+                    c in '0'..'9' -> 1L shl (26 + (c - '0'))
+                    else -> OTHER_CHAR_MASK_BIT
+                }
+            mask = mask or bit
+        }
+        return mask
+    }
+
+    fun computeQueryMask(queryLower: String): Long = computeCharMask(queryLower)
     /**
      * Performs fuzzy matching of query against target.
      *

@@ -1,5 +1,6 @@
 package com.mrndstvndv.search.provider.termux
 
+import com.mrndstvndv.search.util.FuzzyMatcher
 import org.json.JSONObject
 
 /**
@@ -16,6 +17,10 @@ data class TermuxCommand(
     val shellName: String? = null,
     val shellCreateMode: String? = null,
 ) {
+    val displayNameLower: String = displayName.lowercase()
+    val displayNameMask: Long = FuzzyMatcher.computeCharMask(displayNameLower)
+    val executablePathLower: String = executablePath.lowercase()
+    val executablePathMask: Long = FuzzyMatcher.computeCharMask(executablePathLower)
     /**
      * Whether this command expects query input (contains $1, $2, or $* in arguments).
      */

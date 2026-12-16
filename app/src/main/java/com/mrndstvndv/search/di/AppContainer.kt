@@ -88,7 +88,7 @@ class AppContainer(val context: Context) {
             add(CalculatorProvider(context.applicationContext))
             add(TextUtilitiesProvider(context.applicationContext, textUtilitiesSettingsRepo))
             add(FileSearchProvider(context.applicationContext, fileSearchSettingsRepo, fileSearchRepository, fileThumbnailRepository))
-            add(ContactsProvider(context.applicationContext, settingsRepository, contactsSettingsRepo, contactsRepository, rankingRepository))
+            add(ContactsProvider(context.applicationContext, settingsRepository, contactsSettingsRepo, contactsRepository, rankingRepository, applicationScope))
             add(WebSearchProvider(context.applicationContext, webSearchSettingsRepo, rankingRepository))
             add(TermuxProvider(context.applicationContext, settingsRepository, termuxSettingsRepo, rankingRepository))
             add(IntentProvider(context.applicationContext, settingsRepository, intentSettingsRepo, appListRepository, rankingRepository))

@@ -24,14 +24,35 @@ class FileSearchRepository private constructor(context: Context) {
     private val database: FileSearchDatabase = FileSearchDatabase.get(appContext)
     private val workManager = WorkManager.getInstance(appContext)
 
+    private class CachedCandidate(
+        val entity: IndexedDocumentEntity,
+        val displayNameLower: String = entity.displayName.lowercase(),
+        val displayNameMask: Long = FuzzyMatcher.computeCharMask(displayNameLower),
+        val relativePathLower: String = entity.relativePath.lowercase(),
+        val relativePathMask: Long = FuzzyMatcher.computeCharMask(relativePathLower),
+    )
+
+    private class PrefixSearchCache(
+        val queryLower: String,
+        val rootIds: Set<String>,
+        val candidates: List<CachedCandidate>,
+        val wasTruncated: Boolean,
+        val usedFts: Boolean,
+        val cachedAtMs: Long,
+    )
+
+    private val prefixCacheLock = Any()
+    private var prefixCache: PrefixSearchCache? = null
+
     /**
      * Search for files using FTS + fuzzy scoring for Raycast-style matching.
      *
      * Strategy:
-     * 1. For queries >= 2 chars: Use FTS4 prefix matching for fast candidate retrieval
-     * 2. For single char queries: Fall back to LIKE search
-     * 3. Apply fuzzy scoring to candidates for ranking
-     * 4. Return results sorted by fuzzy score, then by user preference
+     * 1. Reuse in-memory prefix-refinement cache when extending a non-truncated query
+     * 2. For queries >= 2 chars: Use FTS4 prefix matching for fast candidate retrieval
+     * 3. For single char queries: Fall back to LIKE search
+     * 4. Apply fuzzy scoring to candidates for ranking
+     * 5. Return results sorted by fuzzy score, then by user preference
      */
     suspend fun search(
         queryText: String,
@@ -43,37 +64,83 @@ class FileSearchRepository private constructor(context: Context) {
         val cleaned = queryText.trim()
         if (cleaned.isEmpty() || rootIds.isEmpty()) return emptyList()
 
-        val dao = database.indexedDocumentDao()
+        val queryLower = cleaned.lowercase()
+        val queryMask = FuzzyMatcher.computeQueryMask(queryLower)
+        val rootIdSet = rootIds.toSet()
+        val useFts = cleaned.length >= 2
+        val now = System.currentTimeMillis()
         val fetchLimit = limit * 3 // Fetch more candidates for fuzzy re-ranking
 
-        // Choose search strategy based on query length
-        val candidates =
-            if (cleaned.length >= 2) {
-                // Use FTS for 2+ character queries (more effective)
-                val ftsQuery = buildFtsQuery(cleaned)
-                try {
-                    dao.searchFts(rootIds, ftsQuery, fetchLimit)
-                } catch (e: Exception) {
-                    // Fall back to LIKE if FTS fails (e.g., special characters)
-                    val likeQuery = "%${escapeLikeWildcards(cleaned)}%"
-                    dao.searchLike(rootIds, likeQuery, fetchLimit)
-                }
+        val cachedSnapshot = synchronized(prefixCacheLock) { prefixCache }
+        val canReuseCache =
+            cachedSnapshot != null &&
+                cachedSnapshot.rootIds == rootIdSet &&
+                queryLower.startsWith(cachedSnapshot.queryLower) &&
+                (now - cachedSnapshot.cachedAtMs) < PREFIX_CACHE_TTL_MS &&
+                (cachedSnapshot.candidates.isEmpty() || (!cachedSnapshot.wasTruncated && cachedSnapshot.usedFts == useFts))
+
+        val candidates: List<CachedCandidate> =
+            if (canReuseCache) {
+                if (cachedSnapshot!!.candidates.isEmpty()) return emptyList()
+                cachedSnapshot.candidates
             } else {
-                // Fall back to LIKE for single characters
-                val likeQuery = "%${escapeLikeWildcards(cleaned)}%"
-                dao.searchLike(rootIds, likeQuery, fetchLimit)
+                val dao = database.indexedDocumentDao()
+                val rawEntities =
+                    if (useFts) {
+                        // Use FTS for 2+ character queries (more effective)
+                        val ftsQuery = buildFtsQuery(cleaned)
+                        try {
+                            dao.searchFts(rootIds, ftsQuery, fetchLimit)
+                        } catch (e: Exception) {
+                            // Fall back to LIKE if FTS fails (e.g., special characters)
+                            val likeQuery = "%${escapeLikeWildcards(cleaned)}%"
+                            dao.searchLike(rootIds, likeQuery, fetchLimit)
+                        }
+                    } else {
+                        // Fall back to LIKE for single characters
+                        val likeQuery = "%${escapeLikeWildcards(cleaned)}%"
+                        dao.searchLike(rootIds, likeQuery, fetchLimit)
+                    }
+                val wrapped = rawEntities.map { CachedCandidate(it) }
+                synchronized(prefixCacheLock) {
+                    prefixCache =
+                        PrefixSearchCache(
+                            queryLower = queryLower,
+                            rootIds = rootIdSet,
+                            candidates = wrapped,
+                            wasTruncated = rawEntities.size >= fetchLimit,
+                            usedFts = useFts,
+                            cachedAtMs = now,
+                        )
+                }
+                wrapped
             }
 
         // Apply fuzzy scoring and filter
         val scored =
-            candidates.mapNotNull { entity ->
-                val displayNameMatch = FuzzyMatcher.match(cleaned, entity.displayName)
-                val relativePathMatch = FuzzyMatcher.match(cleaned, entity.relativePath)
+            candidates.mapNotNull { candidate ->
+                val entity = candidate.entity
+                val displayNameMatch =
+                    if ((candidate.displayNameMask and queryMask) == queryMask) {
+                        FuzzyMatcher.match(queryLower, entity.displayName, candidate.displayNameLower)
+                    } else {
+                        null
+                    }
+                val relativePathMatch =
+                    if ((candidate.relativePathMask and queryMask) == queryMask) {
+                        FuzzyMatcher.match(queryLower, entity.relativePath, candidate.relativePathLower)
+                    } else {
+                        null
+                    }
 
                 // Take the best match between displayName and relativePath for ranking
                 val bestMatch =
-                    listOfNotNull(displayNameMatch, relativePathMatch)
-                        .maxByOrNull { it.score }
+                    when {
+                        displayNameMatch == null -> relativePathMatch
+                        relativePathMatch == null -> displayNameMatch
+                        displayNameMatch.score >= relativePathMatch.score -> displayNameMatch
+                        else -> relativePathMatch
+                    }
 
                 bestMatch?.let { match ->
                     ScoredMatch(
@@ -112,11 +179,19 @@ class FileSearchRepository private constructor(context: Context) {
         return sortMatches(mapped, sortMode, sortAscending)
     }
 
+    private fun invalidatePrefixCache() {
+        synchronized(prefixCacheLock) {
+            prefixCache = null
+        }
+    }
+
     suspend fun deleteRootEntries(rootId: String) {
+        invalidatePrefixCache()
         database.indexedDocumentDao().deleteForRoot(rootId)
     }
 
     fun scheduleFullIndex(root: FileSearchRoot) {
+        invalidatePrefixCache()
         val request = buildIndexRequest(root)
         workManager.enqueueUniqueWork(uniqueWorkName(root.id), ExistingWorkPolicy.REPLACE, request)
     }
@@ -240,6 +315,7 @@ class FileSearchRepository private constructor(context: Context) {
      * Uses expedited work when possible for faster execution.
      */
     fun triggerImmediateSync() {
+        invalidatePrefixCache()
         val request =
             OneTimeWorkRequestBuilder<IncrementalFileSyncWorker>()
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
@@ -259,6 +335,7 @@ class FileSearchRepository private constructor(context: Context) {
 
     companion object {
         private const val MAX_RESULTS = 40
+        private const val PREFIX_CACHE_TTL_MS = 60_000L
         private const val PERIODIC_SYNC_WORK_NAME = "file-search-periodic-sync"
 
         @Volatile

@@ -119,11 +119,24 @@ class WebSearchProvider(
             val matchedSubtitleIndices: List<Int>,
         )
 
+        val queryLower = queryText.lowercase()
+        val queryMask = FuzzyMatcher.computeQueryMask(queryLower)
+
         val scored =
             quicklinks
                 .mapNotNull { quicklink ->
-                    val titleMatch = FuzzyMatcher.match(queryText, quicklink.title)
-                    val domainMatch = FuzzyMatcher.match(queryText, quicklink.domain())
+                    val titleMatch =
+                        if ((quicklink.titleMask and queryMask) == queryMask) {
+                            FuzzyMatcher.match(queryLower, quicklink.title, quicklink.titleLower)
+                        } else {
+                            null
+                        }
+                    val domainMatch =
+                        if ((quicklink.domainMask and queryMask) == queryMask) {
+                            FuzzyMatcher.match(queryLower, quicklink.domain(), quicklink.domainLower)
+                        } else {
+                            null
+                        }
 
                     // Apply penalty to domain matches (like AppListProvider does for package names)
                     val domainScoreWithPenalty = domainMatch?.let { it.score - DOMAIN_MATCH_PENALTY }
@@ -167,9 +180,9 @@ class WebSearchProvider(
             // quicklink titles only (not domains, where "edit distance"
             // isn't a meaningful notion of a typo).
             TypoFallbackMatcher.match(
-                queryLower = queryText.lowercase(),
+                queryLower = queryLower,
                 candidates = quicklinks,
-                labelOf = { it.title.lowercase() },
+                labelOf = { it.titleLower },
                 frequencyOf = { quicklink -> rankingRepository.getGlobalResultFrequency("$id:quicklink:${quicklink.id}") },
             ).map { match ->
                 buildQuicklinkResult(match.item, emptyList(), emptyList())
@@ -188,14 +201,21 @@ class WebSearchProvider(
                 context.startActivity(intent)
             }
         }
+        val cachedFavicon =
+            if (quicklink.hasFavicon) {
+                FaviconLoader.getCachedFavicon(quicklink.id)
+            } else {
+                null
+            }
 
         return ProviderResult(
             id = "$id:quicklink:${quicklink.id}",
             title = quicklink.title,
             subtitle = quicklink.displayUrl(),
+            icon = cachedFavicon,
             defaultVectorIcon = Icons.Outlined.Link,
             iconLoader =
-                if (quicklink.hasFavicon) {
+                if (quicklink.hasFavicon && cachedFavicon == null) {
                     { FaviconLoader.loadFavicon(context, quicklink.id) }
                 } else {
                     null
@@ -226,10 +246,13 @@ class WebSearchProvider(
             if (triggerToken.isBlank()) {
                 emptyMap()
             } else {
+                val tokenLower = triggerToken.lowercase()
+                val tokenMask = FuzzyMatcher.computeQueryMask(tokenLower)
                 sites
                     .filter { it.id != defaultSite.id }
                     .mapNotNull { site ->
-                        val match = FuzzyMatcher.match(triggerToken, site.displayName)
+                        if ((site.displayNameMask and tokenMask) != tokenMask) return@mapNotNull null
+                        val match = FuzzyMatcher.match(tokenLower, site.displayName, site.displayNameLower)
                         match?.let { site.id to it }
                     }.sortedByDescending { it.second.score }
                     .toMap()
