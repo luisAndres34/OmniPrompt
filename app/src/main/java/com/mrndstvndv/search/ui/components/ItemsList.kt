@@ -490,9 +490,14 @@ fun ItemsList(
                     }
 
                 var iconBitmap by remember(item.id) { mutableStateOf(item.icon) }
-                LaunchedEffect(item.id, item.iconLoader) {
-                    val bitmap = item.icon ?: item.iconLoader?.invoke()
-                    if (bitmap != null) iconBitmap = bitmap
+                if (item.icon != null && iconBitmap !== item.icon) {
+                    iconBitmap = item.icon
+                }
+                LaunchedEffect(item.id, item.icon) {
+                    if (iconBitmap == null) {
+                        val bitmap = item.iconLoader?.invoke()
+                        if (bitmap != null) iconBitmap = bitmap
+                    }
                 }
 
                 val handleItemClick: () -> Unit = { onItemClick(item) }

@@ -169,6 +169,20 @@ class ProviderRankingRepository private constructor(
      */
     fun getGlobalResultFrequency(resultId: String): Float = _globalFrequencyMap[resultId] ?: 0f
 
+    fun getTopResultIdsByPrefix(
+        prefix: String,
+        limit: Int,
+    ): List<String> {
+        if (limit <= 0) return emptyList()
+        return _globalFrequencyMap.entries
+            .asSequence()
+            .filter { it.key.startsWith(prefix) && it.value > 0f }
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { it.key }
+            .toList()
+    }
+
     /**
      * Update the provider order
      */

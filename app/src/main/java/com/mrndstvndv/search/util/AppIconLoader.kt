@@ -59,30 +59,42 @@ fun loadAppIconBitmap(
     iconPackPackageName: String,
     userSerialNumber: Long = 0L,
     backgroundAlpha: Float = 1f,
+    knownLauncherActivity: String? = null,
+    cachedThemeColors: Triple<Int, Int, Int>? = null,
 ): Bitmap? {
     val pm = context.packageManager
     val userManager = context.getSystemService(android.content.Context.USER_SERVICE) as android.os.UserManager
     val userHandle = userManager.getUserForSerialNumber(userSerialNumber) ?: android.os.Process.myUserHandle()
-    val launcherApps = context.getSystemService(android.content.Context.LAUNCHER_APPS_SERVICE) as android.content.pm.LauncherApps
-    val activities = launcherApps.getActivityList(packageName, userHandle)
-    val activityInfo = activities.firstOrNull()
-    val launcherActivity = activityInfo?.componentName?.className
 
-    var drawable = if (iconPackPackageName.isNotEmpty()) {
-        IconPackManager.getIconFromPack(context, iconPackPackageName, packageName, launcherActivity)
-    } else {
-        null
-    }
-
-    if (drawable == null) {
-        drawable = if (activityInfo != null) {
-            activityInfo.getIcon(0)
+    // Try icon pack directly when launcherActivity is already known to avoid LauncherApps IPC.
+    var drawable: Drawable? =
+        if (iconPackPackageName.isNotEmpty() && knownLauncherActivity != null) {
+            IconPackManager.getIconFromPack(context, iconPackPackageName, packageName, knownLauncherActivity)
         } else {
-            if (!isPackageInstalled(pm, packageName)) return null
-            runCatching {
-                val app = pm.getApplicationInfo(packageName, 0)
-                app.loadIcon(pm)
-            }.getOrNull()
+            null
+        }
+
+    var activityInfo: android.content.pm.LauncherActivityInfo? = null
+    if (drawable == null) {
+        val launcherApps = context.getSystemService(android.content.Context.LAUNCHER_APPS_SERVICE) as android.content.pm.LauncherApps
+        activityInfo = launcherApps.getActivityList(packageName, userHandle).firstOrNull()
+        val launcherActivity = knownLauncherActivity ?: activityInfo?.componentName?.className
+
+        if (iconPackPackageName.isNotEmpty() && knownLauncherActivity == null) {
+            drawable = IconPackManager.getIconFromPack(context, iconPackPackageName, packageName, launcherActivity)
+        }
+
+        if (drawable == null) {
+            drawable =
+                if (activityInfo != null) {
+                    activityInfo.getIcon(0)
+                } else {
+                    if (!isPackageInstalled(pm, packageName)) return null
+                    runCatching {
+                        val app = pm.getApplicationInfo(packageName, 0)
+                        app.loadIcon(pm)
+                    }.getOrNull()
+                }
         }
     }
 
@@ -101,7 +113,7 @@ fun loadAppIconBitmap(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && drawable is AdaptiveIconDrawable) {
             val monochrome = drawable.monochrome
             if (monochrome != null) {
-                val (primaryColor, _, surfaceColor) = getThemeColors(context)
+                val (primaryColor, _, surfaceColor) = cachedThemeColors ?: getThemeColors(context)
                 themedBitmap =
                     createThemedAdaptiveIcon(
                         monochrome,
@@ -114,7 +126,7 @@ fun loadAppIconBitmap(
         }
 
         if (themedBitmap == null && themeAllIcons) {
-            val (primaryColor, _, surfaceColor) = getThemeColors(context)
+            val (primaryColor, _, surfaceColor) = cachedThemeColors ?: getThemeColors(context)
             val originalBitmap = drawable.toBitmapOrNull(iconSize)
             if (originalBitmap != null) {
                 themedBitmap =
@@ -190,7 +202,7 @@ private fun createForcedThemedIcon(
         val pixels = IntArray(width * height)
         mutableScaled.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        var totalLuminance = 0f
+        var totalLuminance = 0L
         var visiblePixelCount = 0
         for (pixel in pixels) {
             val a = (pixel ushr 24) and 0xFF
@@ -198,16 +210,16 @@ private fun createForcedThemedIcon(
                 val r = (pixel ushr 16) and 0xFF
                 val g = (pixel ushr 8) and 0xFF
                 val b = pixel and 0xFF
-                val luminance = 0.299f * r + 0.587f * g + 0.114f * b
+                val luminance = (77 * r + 150 * g + 29 * b) shr 8
                 totalLuminance += luminance
                 visiblePixelCount++
             }
         }
 
         val coverage = visiblePixelCount.toFloat() / pixels.size
-        val avgLuminance = if (visiblePixelCount > 0) totalLuminance / visiblePixelCount else 0f
+        val avgLuminance = if (visiblePixelCount > 0) totalLuminance / visiblePixelCount else 0L
 
-        val invert = (avgLuminance > 140f && coverage > 0.60f) || (avgLuminance < 80f)
+        val invert = (avgLuminance > 140L && coverage > 0.60f) || (avgLuminance < 80L)
         val startColor = if (invert) surfaceColor else primaryColor
         val endColor = if (invert) primaryColor else surfaceColor
 
@@ -221,6 +233,11 @@ private fun createForcedThemedIcon(
         val gEnd = (endColor ushr 8) and 0xFF
         val bEnd = endColor and 0xFF
 
+        val aDelta = aEnd - aStart
+        val rDelta = rEnd - rStart
+        val gDelta = gEnd - gStart
+        val bDelta = bEnd - bStart
+
         for (i in pixels.indices) {
             val pixel = pixels[i]
             val aOriginal = (pixel ushr 24) and 0xFF
@@ -228,13 +245,13 @@ private fun createForcedThemedIcon(
                 val rOriginal = (pixel ushr 16) and 0xFF
                 val gOriginal = (pixel ushr 8) and 0xFF
                 val bOriginal = pixel and 0xFF
-                val luminance = 0.299f * rOriginal + 0.587f * gOriginal + 0.114f * bOriginal
-                val t = luminance / 255f
+                val lum = (77 * rOriginal + 150 * gOriginal + 29 * bOriginal) shr 8
 
-                val a = (aOriginal * (aStart + (aEnd - aStart) * t) / 255f).toInt().coerceIn(0, 255)
-                val r = (rStart + (rEnd - rStart) * t).toInt().coerceIn(0, 255)
-                val g = (gStart + (gEnd - gStart) * t).toInt().coerceIn(0, 255)
-                val b = (bStart + (bEnd - bStart) * t).toInt().coerceIn(0, 255)
+                val blendedAlpha = aStart + (aDelta * lum) / 255
+                val a = ((aOriginal * blendedAlpha) / 255).coerceIn(0, 255)
+                val r = (rStart + (rDelta * lum) / 255).coerceIn(0, 255)
+                val g = (gStart + (gDelta * lum) / 255).coerceIn(0, 255)
+                val b = (bStart + (bDelta * lum) / 255).coerceIn(0, 255)
 
                 pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
             } else {

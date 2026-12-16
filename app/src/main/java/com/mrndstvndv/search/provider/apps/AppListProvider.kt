@@ -171,16 +171,22 @@ class AppListProvider(
                 }
             }
 
+            val cachedIcon = appListRepository.getCachedIcon(entry.packageName, entry.userSerialNumber)
             results +=
                 ProviderResult(
                     id = "$id:${entry.packageName}:${entry.userSerialNumber}",
                     title = title,
                     subtitle = subtitle,
-                    icon = null,
+                    icon = cachedIcon,
                     defaultVectorIcon = Icons.Outlined.Android,
-                    iconLoader = {
-                        appListRepository.getIcon(entry.packageName, entry.userSerialNumber)
-                    },
+                    iconLoader =
+                        if (cachedIcon != null) {
+                            null
+                        } else {
+                            {
+                                appListRepository.getIcon(entry.packageName, entry.userSerialNumber)
+                            }
+                        },
                     providerId = id,
                     extras = mapOf(EXTRA_PACKAGE_NAME to entry.packageName),
                     onSelect = action,
